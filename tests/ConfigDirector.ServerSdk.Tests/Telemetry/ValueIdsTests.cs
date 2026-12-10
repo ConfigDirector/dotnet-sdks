@@ -9,18 +9,18 @@ public class ValueIdsTests
     // Taken from the JavaScript SDK's suite: every SDK has to agree on these, or the same config
     // value would be counted as two different ones in the dashboard.
     [Theory]
-    [InlineData("hello", "1MoOW7eqAPjhZeoELVwO9G")]
-    [InlineData("world", "2Cg0gndCS8p6nDE5aa6LcI")]
-    [InlineData("42", "3VWjGpOwynZPh07ivDC56c")]
-    [InlineData("", "6ve2WrOl3mnciB6WIL2fIa")]
+    [InlineData("hello", "2jbLiz7aDmQcrA8EuwSGIV")]
+    [InlineData("world", "510G6Y2s0lTVeSansn7khQ")]
+    [InlineData("42", "4MWzvhfJy9K7HJY1IKHSl4")]
+    [InlineData("", "1iyAr03mEvQQNyxDk93bYY")]
     public void MatchesWhatTheOtherSdksProduce(string value, string expected) =>
         ValueIds.Generate(value).ShouldBe(expected);
 
     // These hash to a number small enough that its base62 form is shorter than the fixed width, so
     // the leading zeros have to be written rather than dropped.
     [Theory]
-    [InlineData("seek-438", "01HIHOQ1EOGUUUxjw3XzTY")]
-    [InlineData("seek-465", "00LlHyAvF0ZgWilmdRpxJb")]
+    [InlineData("seek-390", "010X8XvDYFewDdoYu51FIe")]
+    [InlineData("seek-1036", "00JiDy9TFP6YEGnY5uFOfM")]
     public void PadsADigestWithLeadingZeroBytes(string value, string expected) =>
         ValueIds.Generate(value).ShouldBe(expected);
 

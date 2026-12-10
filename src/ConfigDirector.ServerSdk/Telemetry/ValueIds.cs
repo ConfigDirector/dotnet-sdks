@@ -18,10 +18,10 @@ internal static class ValueIds
     {
         var utf8 = Encoding.UTF8.GetBytes(value);
 #if NET8_0_OR_GREATER
-        return ToBase62(SHA256.HashData(utf8));
+        return ToBase62(SHA384.HashData(utf8));
 #else
-        using var sha256 = SHA256.Create();
-        return ToBase62(sha256.ComputeHash(utf8));
+        using var sha384 = SHA384.Create();
+        return ToBase62(sha384.ComputeHash(utf8));
 #endif
     }
 
