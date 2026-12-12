@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using Microsoft.Extensions.Logging;
 
 namespace ConfigDirector.Tests.Integration;
 
@@ -328,6 +329,62 @@ public sealed class TelemetryIntegrationTests : IDisposable
         var entry = InvalidContexts().ShouldHaveSingleItem();
         entry.EnumerateObject().Select(property => property.Name).ShouldBe(["startTime", "endTime", "count", "event"]);
         entry.GetProperty("event").EnumerateObject().Select(property => property.Name).ShouldBe(["reason", "kindSample"]);
+    }
+
+    [Fact]
+    public async Task EvaluatesWithAContextWhoseTraitsAre65537BytesOfJsonLogsNothingReportsTraitsTooLargeAndDoesNotCaptureTheContext()
+    {
+        var loggerFactory = new CapturingLoggerFactory();
+        await using var client = Client(loggerFactory: loggerFactory);
+        await client.InitializeAsync(TestContext.Current.CancellationToken);
+        var note = new string('x', 65_537 - """{"plan":"enterprise","note":""}""".Length);
+
+        var enabled = client.GetValue(
+            "temporary-feature-flag", false, new Context { Id = "42", Traits = { ["plan"] = "enterprise", ["note"] = note } });
+        await FlushAsync(client);
+
+        enabled.ShouldBeTrue();
+        loggerFactory.Logger.Entries.Where(entry => entry.Level >= LogLevel.Warning).ShouldBeEmpty();
+        Payload().GetProperty("discreteEvents").GetProperty("capturedContexts").GetArrayLength().ShouldBe(0);
+        var invalidContext = InvalidContexts().ShouldHaveSingleItem();
+        invalidContext.GetProperty("count").GetInt32().ShouldBe(1);
+        invalidContext.GetProperty("event").GetRawText().ShouldBe("""{"reason":"traits-too-large"}""");
+        var evaluation = Evaluations().ShouldHaveSingleItem();
+        evaluation.GetProperty("count").GetInt32().ShouldBe(1);
+        evaluation.GetProperty("event").GetProperty("contextId").GetString().ShouldBe("42");
+        evaluation.GetProperty("event").GetProperty("evaluatedValue").GetProperty("value").GetString().ShouldBe("true");
+    }
+
+    [Fact]
+    public async Task EvaluatesWithAContextOverTheIdentifierLimitLogsNothingAndReportsTheEvaluationWithoutCapturingTheContext()
+    {
+        var identifierOf257Characters = new string('7', 257);
+        _server.Bundle = """
+            {"kind": "full", "timestamp": "2026-08-01T12:00:00.000Z", "configs": {
+              "greeting": {"id": "id-greeting", "key": "greeting", "type": "string", "target": {
+                "defaultValue": "hello", "defaultValueId": "dv-greeting", "rules": [
+                  {"id": "r-long-identifier", "type": "conditional", "order": 1, "value": "hello long identifier", "valueId": "rv-long-identifier",
+                   "conditions": [{"id": "c-long-identifier", "kind": "attribute", "attribute": "identifier", "operator": "=",
+                                   "targetType": "text", "targetValues": ["IDENTIFIER-OF-257-CHARACTERS"]}]}]}}}}
+            """.Replace("IDENTIFIER-OF-257-CHARACTERS", identifierOf257Characters, StringComparison.Ordinal);
+        var loggerFactory = new CapturingLoggerFactory();
+        await using var client = Client(loggerFactory: loggerFactory);
+        await client.InitializeAsync(TestContext.Current.CancellationToken);
+
+        var greeting = client.GetValue("greeting", "in-code default", new Context { Id = identifierOf257Characters });
+        await FlushAsync(client);
+
+        greeting.ShouldBe("hello long identifier");
+        loggerFactory.Logger.Entries.Where(entry => entry.Level >= LogLevel.Warning).ShouldBeEmpty();
+        Payload().GetProperty("discreteEvents").GetProperty("capturedContexts").GetArrayLength().ShouldBe(0);
+        var invalidContext = InvalidContexts().ShouldHaveSingleItem();
+        invalidContext.GetProperty("count").GetInt32().ShouldBe(1);
+        invalidContext.GetProperty("event").GetRawText().ShouldBe("""{"reason":"identifier-too-long"}""");
+        var evaluation = Evaluations().ShouldHaveSingleItem();
+        evaluation.GetProperty("count").GetInt32().ShouldBe(1);
+        evaluation.GetProperty("event").GetProperty("contextId").GetString().ShouldBe(identifierOf257Characters);
+        evaluation.GetProperty("event").GetProperty("evaluatedValue").GetProperty("value").GetString()
+            .ShouldBe("hello long identifier");
     }
 
     [Fact]

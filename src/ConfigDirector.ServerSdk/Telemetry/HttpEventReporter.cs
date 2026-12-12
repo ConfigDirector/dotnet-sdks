@@ -54,7 +54,7 @@ internal sealed class HttpEventReporter : IAsyncDisposable
             return new ReporterResponse(true);
         }
 
-        var response = await SendAsync(Payload(report), cancellationToken).ConfigureAwait(false);
+        var response = await SendAsync(BoundedBodyOf(report), cancellationToken).ConfigureAwait(false);
         if (response.Fatal)
         {
             _sendRequests = false;
@@ -115,58 +115,61 @@ internal sealed class HttpEventReporter : IAsyncDisposable
     private static bool EndsTelemetry(int status) =>
         Transports.IsFatalStatus(status) && status != ReportTooLargeStatus;
 
-    private byte[] Payload(EventReport report)
+    internal static long SdkServerByteCountOfTraits(TraitCollection traits)
+    {
+        using var counter = new JsonByteCounter();
+        using (var json = new Utf8JsonWriter(counter, TelemetryWire.ReportWriterOptions))
+        {
+            WriteTraits(json, traits);
+        }
+
+        return counter.SdkServerByteCount;
+    }
+
+    private byte[] BoundedBodyOf(EventReport report)
+    {
+        var boundedReport = TelemetryReportSizeLimit.Bound(
+            report.Evaluations,
+            report.Contexts,
+            new DroppedCounts(report.DroppedEvaluations, report.DroppedContexts),
+            new EventReportWriter(_serverSdkKey, _identity, _metadata, report));
+        switch (boundedReport)
+        {
+            case BoundedTelemetryReport.Whole:
+                return boundedReport.Body;
+            case BoundedTelemetryReport.WithEntriesLeftOut withEntriesLeftOut:
+                Log.SizeLimitReached(
+                    _logger,
+                    TelemetryReportSizeLimit.Bytes,
+                    withEntriesLeftOut.EvaluationsLeftOut,
+                    withEntriesLeftOut.CapturedContextsLeftOut,
+                    null);
+                return boundedReport.Body;
+            default:
+                throw new InvalidOperationException("The bounded telemetry report is not one the reporter knows.");
+        }
+    }
+
+    private static byte[] JsonOf(Action<Utf8JsonWriter> write)
     {
         using var buffer = new MemoryStream();
         using (var json = new Utf8JsonWriter(buffer, TelemetryWire.ReportWriterOptions))
         {
-            json.WriteStartObject();
-            json.WriteString("serverSdkKey", _serverSdkKey);
-            Transports.WriteMetaContext(json, _identity, _metadata);
-
-            json.WriteStartObject("discreteEvents");
-            json.WriteStartArray("capturedContexts");
-            foreach (var context in report.Contexts)
-            {
-                WriteContext(json, context);
-            }
-
-            json.WriteEndArray();
-            json.WriteStartArray("trackedEvents");
-            foreach (var trackedEvent in report.TrackedEvents)
-            {
-                WriteTrackedEvent(json, trackedEvent);
-            }
-
-            json.WriteEndArray();
-            json.WriteEndObject();
-
-            json.WriteStartObject("aggregatedEvents");
-            json.WriteStartArray("evaluatedConfig");
-            foreach (var aggregated in report.Evaluations)
-            {
-                WriteAggregated(json, aggregated);
-            }
-
-            json.WriteEndArray();
-            json.WriteStartArray("invalidContext");
-            foreach (var invalid in report.InvalidContexts)
-            {
-                WriteInvalidContext(json, invalid);
-            }
-
-            json.WriteEndArray();
-            json.WriteEndObject();
-
-            json.WriteStartObject("droppedEvents");
-            json.WriteNumber("evaluatedConfig", report.DroppedEvaluations);
-            json.WriteNumber("capturedContexts", report.DroppedContexts);
-            json.WriteEndObject();
-
-            json.WriteEndObject();
+            write(json);
         }
 
         return buffer.ToArray();
+    }
+
+    private static void WriteArrayOfJson(Utf8JsonWriter json, string propertyName, IReadOnlyList<byte[]> elementsJson)
+    {
+        json.WriteStartArray(propertyName);
+        foreach (var elementJson in elementsJson)
+        {
+            json.WriteRawValue(elementJson, skipInputValidation: true);
+        }
+
+        json.WriteEndArray();
     }
 
     private static void WriteAggregated(Utf8JsonWriter json, AggregatedEvent aggregated) =>
@@ -240,14 +243,20 @@ internal sealed class HttpEventReporter : IAsyncDisposable
 
         if (context.Traits.Count > 0)
         {
-            json.WriteStartObject("traits");
-            foreach (var trait in context.Traits)
-            {
-                json.WritePropertyName(trait.Key);
-                WriteTrait(json, trait.Value);
-            }
+            json.WritePropertyName("traits");
+            WriteTraits(json, context.Traits);
+        }
 
-            json.WriteEndObject();
+        json.WriteEndObject();
+    }
+
+    private static void WriteTraits(Utf8JsonWriter json, TraitCollection traits)
+    {
+        json.WriteStartObject();
+        foreach (var trait in traits)
+        {
+            json.WritePropertyName(trait.Key);
+            WriteTrait(json, trait.Value);
         }
 
         json.WriteEndObject();
@@ -338,5 +347,61 @@ internal sealed class HttpEventReporter : IAsyncDisposable
                 new EventId(4, "Discarded"),
                 "The telemetry endpoint responded with status {Status}. The events in this report "
                     + "were discarded.");
+
+        internal static readonly Action<ILogger, int, int, int, Exception?> SizeLimitReached =
+            LoggerMessage.Define<int, int, int>(
+                LogLevel.Warning,
+                new EventId(5, "SizeLimitReached"),
+                "The telemetry report reached the telemetry report size limit of {SizeLimitBytes} bytes. "
+                    + "{EvaluationsLeftOut} evaluations and {CapturedContextsLeftOut} captured contexts were not "
+                    + "reported.");
+    }
+
+    private sealed class EventReportWriter(
+        string serverSdkKey, SdkIdentity identity, Metadata? metadata, EventReport report) : ITelemetryReportWriter
+    {
+        public byte[] EvaluationJsonOf(AggregatedEvent evaluation) =>
+            JsonOf(json => WriteAggregated(json, evaluation));
+
+        public byte[] CapturedContextJsonOf(Context capturedContext) =>
+            JsonOf(json => WriteContext(json, capturedContext));
+
+        public byte[] BodyHolding(
+            IReadOnlyList<byte[]> evaluationsJson, IReadOnlyList<byte[]> capturedContextsJson, DroppedCounts dropped) =>
+            JsonOf(json =>
+            {
+                json.WriteStartObject();
+                json.WriteString("serverSdkKey", serverSdkKey);
+                Transports.WriteMetaContext(json, identity, metadata);
+
+                json.WriteStartObject("discreteEvents");
+                WriteArrayOfJson(json, "capturedContexts", capturedContextsJson);
+                json.WriteStartArray("trackedEvents");
+                foreach (var trackedEvent in report.TrackedEvents)
+                {
+                    WriteTrackedEvent(json, trackedEvent);
+                }
+
+                json.WriteEndArray();
+                json.WriteEndObject();
+
+                json.WriteStartObject("aggregatedEvents");
+                WriteArrayOfJson(json, "evaluatedConfig", evaluationsJson);
+                json.WriteStartArray("invalidContext");
+                foreach (var invalid in report.InvalidContexts)
+                {
+                    WriteInvalidContext(json, invalid);
+                }
+
+                json.WriteEndArray();
+                json.WriteEndObject();
+
+                json.WriteStartObject("droppedEvents");
+                json.WriteNumber("evaluatedConfig", dropped.Evaluations);
+                json.WriteNumber("capturedContexts", dropped.CapturedContexts);
+                json.WriteEndObject();
+
+                json.WriteEndObject();
+            });
     }
 }

@@ -46,7 +46,6 @@ internal sealed class TelemetryCollector : ITelemetryCollector
         _reporting = ReportOnIntervalAsync();
     }
 
-    // On the client's hot path, so this returns without doing any appreciable work.
     public void Record<T>(
         string key,
         T defaultValue,
@@ -68,7 +67,14 @@ internal sealed class TelemetryCollector : ITelemetryCollector
         var reportedContext = ReportedContext.Of(context);
         if (context is not null && reportedContext.Identifier is { } identifier)
         {
-            _contexts.Add(identifier, context);
+            if (ContextSizeLimits.FirstSizeLimitPassedBy(context) is { } passedSizeLimit)
+            {
+                _invalidContexts.RecordOverSizeLimit(passedSizeLimit);
+            }
+            else
+            {
+                _contexts.Add(identifier, context);
+            }
         }
 
         _events.Push(EvaluatedConfigEvent.Create(

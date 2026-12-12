@@ -19,6 +19,8 @@ internal sealed class InvalidContextSubmissions
 
     private readonly Dictionary<string, int> _countsBySample = new(StringComparer.Ordinal);
     private readonly List<string> _samples = [];
+    private readonly Dictionary<ContextSizeLimit, int> _countsBySizeLimit = [];
+    private readonly List<ContextSizeLimit> _sizeLimitsPassed = [];
     private readonly object _lock = new();
 
     private DateTimeOffset? _startTime;
@@ -48,6 +50,23 @@ internal sealed class InvalidContextSubmissions
         }
     }
 
+    internal void RecordOverSizeLimit(ContextSizeLimit sizeLimit)
+    {
+        lock (_lock)
+        {
+            _startTime ??= DateTimeOffset.UtcNow;
+
+            if (_countsBySizeLimit.TryGetValue(sizeLimit, out var count))
+            {
+                _countsBySizeLimit[sizeLimit] = count + 1;
+                return;
+            }
+
+            _countsBySizeLimit[sizeLimit] = 1;
+            _sizeLimitsPassed.Add(sizeLimit);
+        }
+    }
+
     internal IReadOnlyList<InvalidContextEntry> TakeSnapshot()
     {
         lock (_lock)
@@ -63,6 +82,12 @@ internal sealed class InvalidContextSubmissions
             {
                 entries.Add(new InvalidContextEntry(startTime, endTime, _unsampledCount, new InvalidContextEvent()));
             }
+
+            entries.AddRange(_sizeLimitsPassed.Select(sizeLimit => new InvalidContextEntry(
+                startTime,
+                endTime,
+                _countsBySizeLimit[sizeLimit],
+                new InvalidContextEvent { Reason = ContextSizeLimits.InvalidContextReasonOf(sizeLimit) })));
 
             Reset();
             return entries;
@@ -81,6 +106,8 @@ internal sealed class InvalidContextSubmissions
     {
         _countsBySample.Clear();
         _samples.Clear();
+        _countsBySizeLimit.Clear();
+        _sizeLimitsPassed.Clear();
         _startTime = null;
         _unsampledCount = 0;
     }

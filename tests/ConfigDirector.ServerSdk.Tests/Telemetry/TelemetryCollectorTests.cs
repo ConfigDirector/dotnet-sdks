@@ -187,6 +187,211 @@ public sealed class TelemetryCollectorTests : IDisposable
         Evaluations()[0].GetProperty("event").TryGetProperty("contextId", out _).ShouldBeFalse();
     }
 
+    [Fact]
+    public async Task CapturesAContextAtTheIdentifierNameAndTraitsLimitsWhole()
+    {
+        var context = new Context
+        {
+            Id = new string('i', 256),
+            Name = new string('n', 256),
+            Traits = { ["note"] = NoteOfTraitsJsonBytes(65_536) },
+        };
+        await using var collector = Collector();
+
+        Record(collector, context: context);
+        await collector.FlushAsync(TestContext.Current.CancellationToken);
+
+        var captured = CapturedContexts().ShouldHaveSingleItem();
+        captured.GetProperty("id").GetString().ShouldBe(context.Id);
+        captured.GetProperty("name").GetString().ShouldBe(context.Name);
+        captured.GetProperty("traits").GetRawText().Length.ShouldBe(65_536);
+        InvalidContexts().ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task CapturesAContextWhoseIdentifierHas256CharactersOutsideTheBasicMultilingualPlane()
+    {
+        var identifier = string.Concat(Enumerable.Repeat(char.ConvertFromUtf32(0x1F600), 256));
+        await using var collector = Collector();
+
+        Record(collector, context: new Context { Id = identifier });
+        await collector.FlushAsync(TestContext.Current.CancellationToken);
+
+        CapturedContexts().ShouldHaveSingleItem().GetProperty("id").GetString().ShouldBe(identifier);
+        InvalidContexts().ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task LeavesAContextWithAnIdentifierOf257CharactersOutRecordsIdentifierTooLongOncePerEvaluationAndKeepsTheEvaluations()
+    {
+        var identifier = new string('i', 257);
+        await using var collector = Collector();
+
+        Record(collector, context: new Context { Id = identifier });
+        Record(collector, context: new Context { Id = identifier });
+        await collector.FlushAsync(TestContext.Current.CancellationToken);
+
+        CapturedContexts().ShouldBeEmpty();
+        Payload().GetProperty("droppedEvents").GetProperty("capturedContexts").GetInt32().ShouldBe(0);
+        var invalidContext = InvalidContexts().ShouldHaveSingleItem();
+        invalidContext.GetProperty("count").GetInt32().ShouldBe(2);
+        invalidContext.GetProperty("event").GetRawText().ShouldBe("""{"reason":"identifier-too-long"}""");
+        var evaluation = Evaluations().ShouldHaveSingleItem();
+        evaluation.GetProperty("count").GetInt32().ShouldBe(2);
+        evaluation.GetProperty("event").GetProperty("contextId").GetString().ShouldBe(identifier);
+        evaluation.GetProperty("event").GetProperty("contextKind").GetString().ShouldBe("user");
+    }
+
+    [Fact]
+    public async Task LeavesAContextWithANameOf257CharactersOutAndRecordsNameTooLong()
+    {
+        await using var collector = Collector();
+
+        Record(collector, context: new Context { Id = "42", Name = new string('n', 257) });
+        await collector.FlushAsync(TestContext.Current.CancellationToken);
+
+        CapturedContexts().ShouldBeEmpty();
+        var invalidContext = InvalidContexts().ShouldHaveSingleItem();
+        invalidContext.GetProperty("count").GetInt32().ShouldBe(1);
+        invalidContext.GetProperty("event").GetRawText().ShouldBe("""{"reason":"name-too-long"}""");
+        Evaluations()[0].GetProperty("event").GetProperty("contextId").GetString().ShouldBe("42");
+    }
+
+    [Fact]
+    public async Task LeavesAContextWithTraitsOf65537BytesOfJsonOutAndRecordsTraitsTooLarge()
+    {
+        await using var collector = Collector();
+
+        Record(collector, context: new Context { Id = "42", Traits = { ["note"] = NoteOfTraitsJsonBytes(65_537) } });
+        await collector.FlushAsync(TestContext.Current.CancellationToken);
+
+        CapturedContexts().ShouldBeEmpty();
+        var invalidContext = InvalidContexts().ShouldHaveSingleItem();
+        invalidContext.GetProperty("count").GetInt32().ShouldBe(1);
+        invalidContext.GetProperty("event").GetRawText().ShouldBe("""{"reason":"traits-too-large"}""");
+        Evaluations()[0].GetProperty("event").GetProperty("contextId").GetString().ShouldBe("42");
+    }
+
+    [Fact]
+    public async Task CapturesAContextWhoseTraitsAre65536BytesOfJsonInEmojiAsTheSdkServerCountsThem()
+    {
+        var note = NoteOfTraitsJsonBytesRepeating(char.ConvertFromUtf32(0x1F600), textBytes: 4, bytes: 65_536);
+        await using var collector = Collector();
+
+        Record(collector, context: new Context { Id = "42", Traits = { ["note"] = note } });
+        await collector.FlushAsync(TestContext.Current.CancellationToken);
+
+        CapturedContexts().ShouldHaveSingleItem().GetProperty("id").GetString().ShouldBe("42");
+        InvalidContexts().ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task LeavesAContextWhoseTraitsAre65537BytesOfJsonInEmojiOutAndRecordsTraitsTooLarge()
+    {
+        var note = NoteOfTraitsJsonBytesRepeating(char.ConvertFromUtf32(0x1F600), textBytes: 4, bytes: 65_537);
+        await using var collector = Collector();
+
+        Record(collector, context: new Context { Id = "42", Traits = { ["note"] = note } });
+        await collector.FlushAsync(TestContext.Current.CancellationToken);
+
+        CapturedContexts().ShouldBeEmpty();
+        InvalidContexts().ShouldHaveSingleItem().GetProperty("event").GetRawText()
+            .ShouldBe("""{"reason":"traits-too-large"}""");
+    }
+
+    [Fact]
+    public async Task CapturesAContextWhoseTraitsAre65536BytesOfJsonInEscapedBasicMultilingualPlaneCharactersAsTheSdkServerCountsThem()
+    {
+        var note = NoteOfTraitsJsonBytesRepeating("\u007F\u0085\u00A0\u2028\uFEFF\uE000\u001F", textBytes: 20, bytes: 65_536);
+        await using var collector = Collector();
+
+        Record(collector, context: new Context { Id = "42", Traits = { ["note"] = note } });
+        await collector.FlushAsync(TestContext.Current.CancellationToken);
+
+        CapturedContexts().ShouldHaveSingleItem().GetProperty("id").GetString().ShouldBe("42");
+        InvalidContexts().ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task LeavesAContextWhoseTraitsAre65537BytesOfJsonInEscapedBasicMultilingualPlaneCharactersOutAndRecordsTraitsTooLarge()
+    {
+        var note = NoteOfTraitsJsonBytesRepeating("\u007F\u0085\u00A0\u2028\uFEFF\uE000\u001F", textBytes: 20, bytes: 65_537);
+        await using var collector = Collector();
+
+        Record(collector, context: new Context { Id = "42", Traits = { ["note"] = note } });
+        await collector.FlushAsync(TestContext.Current.CancellationToken);
+
+        CapturedContexts().ShouldBeEmpty();
+        InvalidContexts().ShouldHaveSingleItem().GetProperty("event").GetRawText()
+            .ShouldBe("""{"reason":"traits-too-large"}""");
+    }
+
+    [Fact]
+    public async Task LeavesAContextWhoseTraitsAre65537BytesOfJsonInBackslashesBeforeTextLikeAUnicodeEscapeOutAndRecordsTraitsTooLarge()
+    {
+        var note = NoteOfTraitsJsonBytesRepeating(@"\u00A0", textBytes: 7, bytes: 65_537);
+        await using var collector = Collector();
+
+        Record(collector, context: new Context { Id = "42", Traits = { ["note"] = note } });
+        await collector.FlushAsync(TestContext.Current.CancellationToken);
+
+        CapturedContexts().ShouldBeEmpty();
+        InvalidContexts().ShouldHaveSingleItem().GetProperty("event").GetRawText()
+            .ShouldBe("""{"reason":"traits-too-large"}""");
+    }
+
+    [Fact]
+    public async Task RecordsIdentifierTooLongForAContextOverTheIdentifierAndTheTraitsLimits()
+    {
+        await using var collector = Collector();
+
+        Record(
+            collector,
+            context: new Context { Id = new string('i', 257), Traits = { ["note"] = NoteOfTraitsJsonBytes(65_537) } });
+        await collector.FlushAsync(TestContext.Current.CancellationToken);
+
+        InvalidContexts().ShouldHaveSingleItem().GetProperty("event").GetRawText()
+            .ShouldBe("""{"reason":"identifier-too-long"}""");
+    }
+
+    [Fact]
+    public async Task ReportsAContextOverASizeLimitOnlyInTheReportOfTheFlushItWasRecordedIn()
+    {
+        await using var collector = Collector();
+
+        Record(collector, context: new Context { Id = new string('i', 257) });
+        await collector.FlushAsync(TestContext.Current.CancellationToken);
+        Record(collector, context: new Context { Id = "42" });
+        await collector.FlushAsync(TestContext.Current.CancellationToken);
+
+        InvalidContexts(_server.Bodies[0]).ShouldHaveSingleItem();
+        InvalidContexts(_server.Bodies[1]).ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task TreatsAContextWhoseTraitsAreNestedTooDeeplyToWriteAsJsonAsWithinTheSizeLimits()
+    {
+        var nested = TraitValue.FromArray([]);
+        for (var depth = 0; depth < 1_000; depth++)
+        {
+            nested = TraitValue.FromArray([nested]);
+        }
+
+        await using var collector = Collector(eventQueueLimit: 100);
+
+        Should.NotThrow(() => Record(collector, context: new Context { Id = "42", Traits = { ["nested"] = nested } }));
+        for (var index = 0; index < 30; index++)
+        {
+            Record(collector, context: new Context { Id = $"user-{index}" });
+        }
+
+        await collector.FlushAsync(TestContext.Current.CancellationToken);
+
+        Evaluations()[0].GetProperty("event").GetProperty("contextId").GetString().ShouldBe("42");
+        Payload().GetProperty("droppedEvents").GetProperty("capturedContexts").GetInt32().ShouldBe(1);
+        InvalidContexts().ShouldBeEmpty();
+    }
+
     // Hashing an oversized value is the flush thread's work, so it has to happen on the way out
     // rather than being left for the server to receive in full.
     [Fact]
@@ -312,6 +517,14 @@ public sealed class TelemetryCollectorTests : IDisposable
         TelemetryCollector collector, string key = "my-config", Context? context = null) =>
         collector.Record(key, "default", "hello", false, EvaluationReason.FoundMatch, context, null, null, null, null, null);
 
+    private static string NoteOfTraitsJsonBytes(int bytes) => new('a', bytes - """{"note":""}""".Length);
+
+    private static string NoteOfTraitsJsonBytesRepeating(string text, int textBytes, int bytes)
+    {
+        var noteBytes = bytes - """{"note":""}""".Length;
+        return string.Concat(Enumerable.Repeat(text, noteBytes / textBytes)) + new string('a', noteBytes % textBytes);
+    }
+
     private static void Track(TelemetryCollector collector, string name = "checkout-completed") =>
         collector.RecordTrackedEvent(TrackedEventAdmission.Of(name, null, new TrackOptions(), DateTimeOffset.UtcNow));
 
@@ -336,4 +549,12 @@ public sealed class TelemetryCollectorTests : IDisposable
 
     private JsonElement[] Evaluations() =>
         [.. Payload().GetProperty("aggregatedEvents").GetProperty("evaluatedConfig").EnumerateArray()];
+
+    private JsonElement[] CapturedContexts() =>
+        [.. Payload().GetProperty("discreteEvents").GetProperty("capturedContexts").EnumerateArray()];
+
+    private JsonElement[] InvalidContexts() => InvalidContexts(_server.Bodies[0]);
+
+    private static JsonElement[] InvalidContexts(string body) =>
+        [.. JsonDocument.Parse(body).RootElement.GetProperty("aggregatedEvents").GetProperty("invalidContext").EnumerateArray()];
 }
