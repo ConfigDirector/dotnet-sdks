@@ -86,7 +86,7 @@ public sealed class ClientSegmentTests : IDisposable
 
         await client.InitializeAsync(TestContext.Current.CancellationToken);
         _server.Push(SetOf("delta", string.Empty, MembersOf(Acme, "@other.com")));
-        await WaitAsync(() => updates.Count == 2);
+        await WaitAsync(() => updates.Count == 2 && greetings.Count == 2);
 
         updates[1].Keys.ShouldBe(["greeting"]);
         updates[1].RemovedKeys.ShouldBeEmpty();
@@ -106,7 +106,7 @@ public sealed class ClientSegmentTests : IDisposable
 
         await client.InitializeAsync(TestContext.Current.CancellationToken);
         _server.Push(SetOf("delta", GreetingForMembers("salut"), MembersOf(Acme, "@acme.com")));
-        await WaitAsync(() => updates.Count == 2);
+        await WaitAsync(() => updates.Count == 2 && greetings.Count == 2);
 
         updates[1].Keys.ShouldBe(["greeting"]);
         greetings.ShouldBe(["bonjour", "salut"]);

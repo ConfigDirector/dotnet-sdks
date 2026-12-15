@@ -22,6 +22,7 @@ public sealed class TelemetryReportSizeLimitTests : IDisposable
 
     private readonly SdkServer _server = new();
     private readonly CapturingLoggerFactory _loggerFactory = new();
+    private readonly ControlledClock _clock = new();
 
     [Fact]
     public async Task SendsAReportUnderTheLimitByteForByteAsBefore()
@@ -361,6 +362,7 @@ public sealed class TelemetryReportSizeLimitTests : IDisposable
         {
             FlushInterval = TimeSpan.FromMinutes(5),
             EventQueueLimit = TelemetryOptions.MaxEventQueueLimit,
+            Wait = _clock.Wait,
         });
 
     private int BodyBytes() => Encoding.UTF8.GetByteCount(_server.Bodies.ShouldHaveSingleItem());

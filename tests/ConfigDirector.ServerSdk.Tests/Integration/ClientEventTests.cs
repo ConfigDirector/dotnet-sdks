@@ -64,7 +64,7 @@ public sealed class ClientEventTests : IDisposable
 
         await client.InitializeAsync(TestContext.Current.CancellationToken);
         _server.Push(SampleConfigs.DayOfTheWeek("Friday", kind: "full"));
-        await WaitAsync(() => updates.Count == 2);
+        await WaitAsync(() => updates.Count == 2 && flags.Count == 2 && counts.Count == 2);
 
         updates[1].Keys.ShouldBe(["day-of-the-week-config"]);
         updates[1].RemovedKeys.ShouldBe(

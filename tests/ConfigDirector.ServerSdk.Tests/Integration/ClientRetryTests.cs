@@ -53,7 +53,7 @@ public sealed class ClientRetryTests : IDisposable
 
         _clock.Advance(ShortestFirstRejectionWait);
 
-        await WaitUntilAsync(() => client.IsReady);
+        await WaitUntilAsync(() => readyEvents > 0);
         readyEvents.ShouldBe(1);
     }
 
