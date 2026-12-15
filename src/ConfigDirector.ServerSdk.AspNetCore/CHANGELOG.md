@@ -9,6 +9,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [1.12.0] - 2026-12-15
+
 ### Changed
 
 - The client this package registers now computes the IDs it reports to ConfigDirector for in-code
@@ -27,6 +29,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   submission with the reason, as ConfigDirector counted it on arrival until now. The change is in
   [`ConfigDirector.ServerSdk`](https://www.nuget.org/packages/ConfigDirector.ServerSdk), which this
   release will require.
+- A streaming connection or a poll that ConfigDirector rejects, meaning it answers with a 4xx status
+  other than 429 such as a 401 for a server SDK key it does not accept or a 404, no longer ends the
+  connection of the client this package registers for the life of the application. The client now
+  keeps retrying on a rejection schedule whose steps are 1, 2, 4, 8, 16 and 32 minutes, then 60
+  minutes every time, and starts over at the first step once a connection or a poll succeeds. When
+  a retry is accepted the client becomes ready and the health check reports it healthy, so an
+  application recovers without a restart once the cause is repaired. A rejection during startup is
+  reported as before, and the error the SDK logs now names the status and the next wait. The change
+  is in [`ConfigDirector.ServerSdk`](https://www.nuget.org/packages/ConfigDirector.ServerSdk), which
+  this release will require.
+- A telemetry report that ConfigDirector rejects, meaning it answers with a 4xx status other than 413
+  and 429, no longer ends telemetry for the life of the client this package registers. The client now
+  pauses telemetry for the wait of the same schedule, then collects and reports again. The change is
+  in [`ConfigDirector.ServerSdk`](https://www.nuget.org/packages/ConfigDirector.ServerSdk), which
+  this release will require.
 
 ## [1.11.0] - 2026-11-07
 
@@ -206,7 +223,8 @@ later.
 - Configuration binding runs through the source-generated binder, so the package adds no trimming
   or AOT warnings to a consuming application.
 
-[Unreleased]: https://github.com/ConfigDirector/dotnet-sdks/compare/ConfigDirector.ServerSdk.AspNetCore-v1.11.0...HEAD
+[Unreleased]: https://github.com/ConfigDirector/dotnet-sdks/compare/ConfigDirector.ServerSdk.AspNetCore-v1.12.0...HEAD
+[1.12.0]: https://github.com/ConfigDirector/dotnet-sdks/compare/ConfigDirector.ServerSdk.AspNetCore-v1.11.0...ConfigDirector.ServerSdk.AspNetCore-v1.12.0
 [1.11.0]: https://github.com/ConfigDirector/dotnet-sdks/compare/ConfigDirector.ServerSdk.AspNetCore-v1.10.0...ConfigDirector.ServerSdk.AspNetCore-v1.11.0
 [1.10.0]: https://github.com/ConfigDirector/dotnet-sdks/compare/ConfigDirector.ServerSdk.AspNetCore-v1.9.0...ConfigDirector.ServerSdk.AspNetCore-v1.10.0
 [1.9.0]: https://github.com/ConfigDirector/dotnet-sdks/compare/ConfigDirector.ServerSdk.AspNetCore-v1.8.0...ConfigDirector.ServerSdk.AspNetCore-v1.9.0
