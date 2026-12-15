@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.ServerSentEvents;
 using System.Text;
 using ConfigDirector.EventSource;
+using ConfigDirector.Tests.Integration;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace ConfigDirector.Tests.EventSource;
@@ -433,7 +434,7 @@ public class SseClientTests
         int count,
         Func<SseClientOptions, SseClientOptions>? configure = null)
     {
-        using var giveUp = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var giveUp = new CancellationTokenSource(SdkServer.PatientTimeout);
         var items = new List<SseItem<string>>();
 
         await foreach (var item in Client(handler, configure).ReadAsync(giveUp.Token))
@@ -450,7 +451,7 @@ public class SseClientTests
 
     private static async Task<List<SseItem<string>>> ReadToEndAsync(ScriptedHandler handler)
     {
-        using var giveUp = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var giveUp = new CancellationTokenSource(SdkServer.PatientTimeout);
         var items = new List<SseItem<string>>();
 
         await foreach (var item in Client(handler).ReadAsync(giveUp.Token))
