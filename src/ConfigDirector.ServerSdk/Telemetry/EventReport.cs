@@ -14,7 +14,3 @@ internal sealed record EventReport(
         Evaluations.Count == 0 && Contexts.Count == 0 && DroppedEvaluations == 0 && DroppedContexts == 0
         && InvalidContexts.Count == 0 && TrackedEvents.Count == 0;
 }
-
-// The outcome of reporting a batch of events. A fatal outcome is one no later report would
-// survive either, so collecting stops altogether.
-internal readonly record struct ReporterResponse(bool Success, bool Fatal = false);

@@ -11,7 +11,6 @@ namespace ConfigDirector.Telemetry;
 internal sealed class HttpEventReporter : IAsyncDisposable
 {
     private const string Path = "server/telemetry/v1";
-    private const int ReportTooLargeStatus = 413;
 
     private static readonly IReadOnlyDictionary<string, TraitValue> EmptyMembers =
         new Dictionary<string, TraitValue>(StringComparer.Ordinal);
@@ -29,8 +28,6 @@ internal sealed class HttpEventReporter : IAsyncDisposable
     private readonly ILogger _logger;
     private readonly HttpClient _http = Transports.BuildHttpClient(RequestTimeout);
 
-    private bool _sendRequests = true;
-
     internal HttpEventReporter(
         string serverSdkKey, Uri baseUrl, SdkIdentity identity, Metadata? metadata, ILoggerFactory loggerFactory)
     {
@@ -42,25 +39,14 @@ internal sealed class HttpEventReporter : IAsyncDisposable
         _logger = loggerFactory.CreateLogger<HttpEventReporter>();
     }
 
-    internal async Task<ReporterResponse> ReportAsync(EventReport report, CancellationToken cancellationToken)
+    internal async Task<TelemetryReportOutcome> ReportAsync(EventReport report, CancellationToken cancellationToken)
     {
-        if (!_sendRequests)
-        {
-            return new ReporterResponse(false, Fatal: true);
-        }
-
         if (report.IsEmpty)
         {
-            return new ReporterResponse(true);
+            return new TelemetryReportOutcome.NothingToReport();
         }
 
-        var response = await SendAsync(BoundedBodyOf(report), cancellationToken).ConfigureAwait(false);
-        if (response.Fatal)
-        {
-            _sendRequests = false;
-        }
-
-        return response;
+        return await SendAsync(BoundedBodyOf(report), cancellationToken).ConfigureAwait(false);
     }
 
     public ValueTask DisposeAsync()
@@ -69,7 +55,7 @@ internal sealed class HttpEventReporter : IAsyncDisposable
         return default;
     }
 
-    private async Task<ReporterResponse> SendAsync(byte[] body, CancellationToken cancellationToken)
+    private async Task<TelemetryReportOutcome> SendAsync(byte[] body, CancellationToken cancellationToken)
     {
         try
         {
@@ -84,36 +70,33 @@ internal sealed class HttpEventReporter : IAsyncDisposable
             }
 
             using var response = await _http.SendAsync(request, cancellationToken).ConfigureAwait(false);
-            return Outcome((int)response.StatusCode);
+            return OutcomeOfAnAnsweredReport((int)response.StatusCode);
         }
         catch (Exception error) when (error is HttpRequestException or OperationCanceledException
             && !cancellationToken.IsCancellationRequested)
         {
             Log.SendFailed(_logger, error);
-            return new ReporterResponse(false);
+            return new TelemetryReportOutcome.AnotherFailure();
         }
     }
 
-    private ReporterResponse Outcome(int status)
+    private TelemetryReportOutcome OutcomeOfAnAnsweredReport(int status)
     {
-        if (EndsTelemetry(status))
+        var outcome = TelemetryReportOutcome.OfAnAnsweredReport(status);
+        switch (outcome)
         {
-            Log.Rejected(_logger, status, null);
-            return new ReporterResponse(false, Fatal: true);
+            case TelemetryReportOutcome.Accepted:
+                Log.Sent(_logger, null);
+                break;
+            case TelemetryReportOutcome.AnotherFailure:
+                Log.Discarded(_logger, status, null);
+                break;
+            case TelemetryReportOutcome.Rejected:
+                break;
         }
 
-        if (status is >= 200 and < 300)
-        {
-            Log.Sent(_logger, null);
-            return new ReporterResponse(true);
-        }
-
-        Log.Discarded(_logger, status, null);
-        return new ReporterResponse(false);
+        return outcome;
     }
-
-    private static bool EndsTelemetry(int status) =>
-        Transports.IsFatalStatus(status) && status != ReportTooLargeStatus;
 
     internal static long SdkServerByteCountOfTraits(TraitCollection traits)
     {
@@ -264,6 +247,32 @@ internal sealed class HttpEventReporter : IAsyncDisposable
 
     private static void WriteTrait(Utf8JsonWriter json, TraitValue trait)
     {
+        var partsLeftToWrite = new Stack<TraitJsonPart>();
+        StartWritingTrait(json, trait, partsLeftToWrite);
+        while (partsLeftToWrite.Count > 0)
+        {
+            switch (partsLeftToWrite.Pop())
+            {
+                case TraitJsonPart.MemberName memberName:
+                    json.WritePropertyName(memberName.Name);
+                    break;
+                case TraitJsonPart.Trait nestedTrait:
+                    StartWritingTrait(json, nestedTrait.Value, partsLeftToWrite);
+                    break;
+                case TraitJsonPart.EndOfArray:
+                    json.WriteEndArray();
+                    break;
+                case TraitJsonPart.EndOfObject:
+                    json.WriteEndObject();
+                    break;
+                default:
+                    throw new InvalidOperationException("The part of a trait's JSON is not one the reporter knows.");
+            }
+        }
+    }
+
+    private static void StartWritingTrait(Utf8JsonWriter json, TraitValue trait, Stack<TraitJsonPart> partsLeftToWrite)
+    {
         switch (trait.Kind)
         {
             case TraitValueKind.String:
@@ -277,22 +286,22 @@ internal sealed class HttpEventReporter : IAsyncDisposable
                 break;
             case TraitValueKind.Array:
                 json.WriteStartArray();
-                foreach (var element in trait.Elements)
+                partsLeftToWrite.Push(new TraitJsonPart.EndOfArray());
+                foreach (var element in trait.Elements.Reverse())
                 {
-                    WriteTrait(json, element);
+                    partsLeftToWrite.Push(new TraitJsonPart.Trait(element));
                 }
 
-                json.WriteEndArray();
                 break;
             case TraitValueKind.Object:
                 json.WriteStartObject();
-                foreach (var member in trait.Members ?? EmptyMembers)
+                partsLeftToWrite.Push(new TraitJsonPart.EndOfObject());
+                foreach (var member in (trait.Members ?? EmptyMembers).Reverse())
                 {
-                    json.WritePropertyName(member.Key);
-                    WriteTrait(json, member.Value);
+                    partsLeftToWrite.Push(new TraitJsonPart.Trait(member.Value));
+                    partsLeftToWrite.Push(new TraitJsonPart.MemberName(member.Key));
                 }
 
-                json.WriteEndObject();
                 break;
             default:
                 json.WriteNullValue();
@@ -334,13 +343,6 @@ internal sealed class HttpEventReporter : IAsyncDisposable
                 new EventId(2, "SendFailed"),
                 "Error attempting to send telemetry data.");
 
-        internal static readonly Action<ILogger, int, Exception?> Rejected =
-            LoggerMessage.Define<int>(
-                LogLevel.Warning,
-                new EventId(3, "Rejected"),
-                "The telemetry endpoint rejected the report with status {Status}. No more telemetry "
-                    + "data will be sent.");
-
         internal static readonly Action<ILogger, int, Exception?> Discarded =
             LoggerMessage.Define<int>(
                 LogLevel.Warning,
@@ -355,6 +357,17 @@ internal sealed class HttpEventReporter : IAsyncDisposable
                 "The telemetry report reached the telemetry report size limit of {SizeLimitBytes} bytes. "
                     + "{EvaluationsLeftOut} evaluations and {CapturedContextsLeftOut} captured contexts were not "
                     + "reported.");
+    }
+
+    private abstract record TraitJsonPart
+    {
+        internal sealed record MemberName(string Name) : TraitJsonPart;
+
+        internal sealed record Trait(TraitValue Value) : TraitJsonPart;
+
+        internal sealed record EndOfArray : TraitJsonPart;
+
+        internal sealed record EndOfObject : TraitJsonPart;
     }
 
     private sealed class EventReportWriter(

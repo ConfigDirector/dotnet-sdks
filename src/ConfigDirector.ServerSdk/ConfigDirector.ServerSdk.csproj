@@ -30,6 +30,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="ConfigDirector.OpenFeature.ServerProvider" />
+    <InternalsVisibleTo Include="ConfigDirector.OpenFeature.ServerProvider.Tests" />
   </ItemGroup>
 
   <!-- The testing package builds a client over the internal in-memory connection. It is released

@@ -75,14 +75,56 @@ public class SseClientTests
     }
 
     [Fact]
-    public async Task EndsTheStreamOnAStatusItCannotRecoverFrom()
+    public async Task RetriesAStatusTheServerRejectedTheRequestWith()
     {
-        var handler = new ScriptedHandler(() => ScriptedHandler.Status(HttpStatusCode.Unauthorized));
+        var handler = new ScriptedHandler(
+            () => ScriptedHandler.Status(HttpStatusCode.Unauthorized),
+            () => ScriptedHandler.Sse("data: recovered\n\n"));
 
-        var failure = await Should.ThrowAsync<SseStatusException>(ReadToEndAsync(handler));
+        var items = await ReadAsync(handler, 1);
 
-        failure.Status.ShouldBe(401);
-        handler.Requests.Count.ShouldBe(1);
+        items[0].Data.ShouldBe("recovered");
+    }
+
+    [Fact]
+    public async Task OffersTheStatusTheServerRejectedTheRequestWithToThePolicy()
+    {
+        var statuses = new List<int?>();
+        var handler = new ScriptedHandler(
+            () => ScriptedHandler.Status(HttpStatusCode.Unauthorized),
+            () => ScriptedHandler.Sse("data: recovered\n\n"));
+
+        await ReadAsync(handler, 1, options => options with
+        {
+            ReconnectDelay = reconnect =>
+            {
+                statuses.Add(reconnect.Status);
+                return TimeSpan.FromMilliseconds(1);
+            },
+        });
+
+        statuses.ShouldBe([401]);
+    }
+
+    [Fact]
+    public async Task WaitsOutTheDelayThePolicyChoseBeforeReconnecting()
+    {
+        var waits = new List<TimeSpan>();
+        var handler = new ScriptedHandler(
+            () => ScriptedHandler.Status(HttpStatusCode.Unauthorized),
+            () => ScriptedHandler.Sse("data: recovered\n\n"));
+
+        await ReadAsync(handler, 1, options => options with
+        {
+            ReconnectDelay = _ => TimeSpan.FromSeconds(42),
+            Wait = (wait, _) =>
+            {
+                waits.Add(wait);
+                return Task.CompletedTask;
+            },
+        });
+
+        waits.ShouldBe([TimeSpan.FromSeconds(42)]);
     }
 
     [Fact]

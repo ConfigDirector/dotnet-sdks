@@ -1,4 +1,3 @@
-using System.Net;
 using Microsoft.Extensions.Logging;
 
 namespace ConfigDirector.Tests.Integration;
@@ -182,23 +181,6 @@ public sealed class ClientContextKindTests : IDisposable
         client.GetValue("greeting", "in-code", new Context { Kind = "Device" });
 
         InvalidKindEntries(logging).Length.ShouldBe(2);
-    }
-
-    [Fact]
-    public async Task LogsEveryInvalidKindOnceTelemetryWasRejected()
-    {
-        _server.Bundle = Bundle;
-        var logging = new CapturingLoggerFactory();
-        await using var client = Client(logging, flushInterval: TimeSpan.FromMilliseconds(50));
-        await client.InitializeAsync(TestContext.Current.CancellationToken);
-        _server.Replies(HttpStatusCode.Forbidden);
-
-        client.GetValue("greeting", "in-code", new Context { Kind = "Device" });
-        await WaitAsync(() => logging.Logger.Entries.Any(entry => entry.Message.Contains("No longer collecting")));
-        client.GetValue("greeting", "in-code", new Context { Kind = "Device" });
-        client.GetValue("greeting", "in-code", new Context { Kind = "Device" });
-
-        InvalidKindEntries(logging).Length.ShouldBe(3);
     }
 
     public void Dispose() => _server.Dispose();

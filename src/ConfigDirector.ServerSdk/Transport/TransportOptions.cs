@@ -34,4 +34,8 @@ internal sealed record TransportOptions
 
     // Bounds a single request, since the HttpClient underneath carries no timeout of its own.
     internal TimeSpan RequestTimeout { get; init; } = TimeSpan.FromSeconds(3);
+
+    internal Func<TimeSpan, CancellationToken, Task> Wait { get; init; } = Task.Delay;
+
+    internal Func<double> RandomFraction { get; init; } = new Random().NextDouble;
 }

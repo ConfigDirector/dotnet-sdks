@@ -2,7 +2,9 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
 using System.Text.Json;
+using ConfigDirector.Tests;
 using ConfigDirector.Tests.Integration;
+using ConfigDirector.Transport;
 using OpenFeature;
 using OpenFeature.Constant;
 using OpenFeature.Error;
@@ -14,6 +16,7 @@ public sealed class OpenFeatureApiTests : IAsyncDisposable
 {
     private static readonly TimeSpan Timeout = SdkServer.PatientTimeout;
     private static readonly TimeSpan WindowForAnEarlyReady = TimeSpan.FromMilliseconds(300);
+    private static readonly TimeSpan ShortestFirstRejectionWait = TimeSpan.FromSeconds(30);
 
     private readonly SdkServer _server = new();
     private readonly List<(ProviderEventTypes Type, EventHandlerDelegate Handler)> _handlers = [];
@@ -204,6 +207,27 @@ public sealed class OpenFeatureApiTests : IAsyncDisposable
         details.Value.ShouldBeFalse();
         details.ErrorType.ShouldBe(ErrorType.ProviderNotReady);
         errors.Count.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task ReportsReadyOnceWhenARetryIsAcceptedAfterConfigDirectorRejectedTheSdkKey()
+    {
+        var ready = RecordedEvents(ProviderEventTypes.ProviderReady);
+        var clock = new ControlledClock();
+        _server.Bundle = Bundles.Of(Bundles.Config("show-banner", "boolean", "true"));
+        _server.Replies(HttpStatusCode.Unauthorized);
+        await Api.Instance.SetProviderAsync(ProviderRetryingOn(clock), Cancellation);
+        var client = Api.Instance.GetClient();
+        var statusAfterTheRejection = client.ProviderStatus;
+        await clock.UntilWaitingForAsync(ShortestFirstRejectionWait);
+
+        clock.Advance(ShortestFirstRejectionWait);
+
+        await WaitUntilAsync(() => !ready.IsEmpty && client.ProviderStatus == ProviderStatus.Ready);
+        statusAfterTheRejection.ShouldBe(ProviderStatus.Error);
+        ready.Count.ShouldBe(1);
+        client.ProviderStatus.ShouldBe(ProviderStatus.Ready);
+        (await client.GetBooleanValueAsync("show-banner", false, cancellationToken: Cancellation)).ShouldBeTrue();
     }
 
     [Fact]
@@ -461,6 +485,13 @@ public sealed class OpenFeatureApiTests : IAsyncDisposable
 
     private ConfigDirectorProvider Provider(TimeSpan timeout, Action<Func<Task>> startReadinessCheck) =>
         new("sdk-key", ServerOptions(timeout), startReadinessCheck);
+
+    private ConfigDirectorProvider ProviderRetryingOn(ControlledClock clock) =>
+        new(
+            "sdk-key",
+            ServerOptions(null),
+            readinessCheck => _ = Task.Run(readinessCheck),
+            (mode, options) => TransportFactory.Create(mode, options with { Wait = clock.Wait, RandomFraction = () => 0 }));
 
     private ConfigDirectorClientOptions ServerOptions(TimeSpan? timeout)
     {

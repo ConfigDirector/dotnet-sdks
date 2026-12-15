@@ -5,13 +5,6 @@ namespace ConfigDirector.Transport;
 
 internal static class Transports
 {
-    // 2^9 = 512 seconds, which caps the backoff just under 10 minutes.
-    private const int LongestBackoffExponent = 9;
-
-    // How much of each delay is fixed; the rest is drawn at random. Half and half keeps the delay
-    // growing with every attempt while spreading a fleet that all lost the connection at once.
-    private const double BackoffFixedShare = 0.5;
-
     internal static Uri DefaultBaseUrl { get; } = new("https://server-sdk-api.configdirector.com/");
 
     // Long enough not to churn connections, short enough that a failover is picked up without a
@@ -43,8 +36,6 @@ internal static class Transports
 #endif
     }
 
-    internal static bool IsFatalStatus(int status) => status is >= 400 and < 500 and not 429;
-
     internal static Uri Resolve(Uri baseUrl, string path)
     {
         var text = baseUrl.AbsoluteUri;
@@ -52,7 +43,7 @@ internal static class Transports
         return new Uri(new Uri(root), path);
     }
 
-    internal static ConfigDirectorConnectionException FatalStatusError(int status, string? detail)
+    internal static ConfigDirectorConnectionException TestClientInitializationFailure(int status, string? detail)
     {
         var body = string.IsNullOrWhiteSpace(detail) ? string.Empty : $" ({detail!.Trim()})";
         return new ConfigDirectorConnectionException(
@@ -60,6 +51,22 @@ internal static class Transports
                 + "retry attempts will be ignored.",
             status);
     }
+
+    internal static ConfigDirectorConnectionException Rejection(int status, string? serverAnswer) =>
+        new(RejectionInWords(status, serverAnswer), status);
+
+    internal static string RejectionInWords(int status, string? serverAnswer)
+    {
+        var answer = string.IsNullOrWhiteSpace(serverAnswer) ? string.Empty : $" ({serverAnswer!.Trim()})";
+        return $"Connection failed with status: {status}{answer}";
+    }
+
+    internal static ConfigDirectorConnectionException RejectionError(
+        ConfigDirectorConnectionException rejection, TimeSpan wait) =>
+        new($"{rejection.Message}. {NextAttemptInWords(wait)}", rejection.Status);
+
+    private static string NextAttemptInWords(TimeSpan wait) =>
+        $"The client will try again in {Retries.WaitInWords(wait)}.";
 
     internal static byte[] RequestPayload(TransportOptions options, string? lastUpdateTimestamp, string sessionId)
     {
@@ -109,14 +116,6 @@ internal static class Transports
             // 403 that looks exactly like a rejected SDK key.
             ["User-Agent"] = identity.UserAgent,
         };
-
-    internal static TimeSpan BackoffDelay(int attempt, Random random)
-    {
-        var exponent = Math.Min(Math.Max(attempt, 1), LongestBackoffExponent);
-        var ceiling = TimeSpan.FromSeconds(1L << exponent).TotalMilliseconds;
-        var fixedPart = ceiling * BackoffFixedShare;
-        return TimeSpan.FromMilliseconds(fixedPart + (random.NextDouble() * (ceiling - fixedPart)));
-    }
 
     internal static HttpContent JsonBody(byte[] payload) =>
         new ByteArrayContent(payload)

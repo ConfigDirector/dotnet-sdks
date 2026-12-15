@@ -77,6 +77,47 @@ public sealed class HttpEventReporterTests : IDisposable
         traits.GetProperty("score").GetDouble().ShouldBe(1.5);
     }
 
+    [Fact]
+    public async Task CarriesTheElementsOfAContextsArrayTraitInTheirOrder()
+    {
+        var context = new Context
+        {
+            Id = "user-1",
+            Traits = { ["tags"] = TraitValue.FromArray(["a", 2, true, TraitValue.Null, TraitValue.FromArray(["b", "c"])]) },
+        };
+        await using var reporter = Reporter();
+
+        await reporter.ReportAsync(Report(contexts: [context]), TestContext.Current.CancellationToken);
+
+        var captured = Payload().GetProperty("discreteEvents").GetProperty("capturedContexts")[0];
+        captured.GetProperty("traits").GetProperty("tags").GetRawText().ShouldBe("""["a",2,true,null,["b","c"]]""");
+    }
+
+    [Fact]
+    public async Task CarriesTheMembersOfAContextsObjectTraitInTheirOrder()
+    {
+        var context = new Context
+        {
+            Id = "user-1",
+            Traits =
+            {
+                ["address"] = TraitValue.FromObject(new Dictionary<string, TraitValue>
+                {
+                    ["city"] = "Lisbon",
+                    ["codes"] = TraitValue.FromArray([1, 2]),
+                    ["geo"] = TraitValue.FromObject(new Dictionary<string, TraitValue> { ["lat"] = 38.7 }),
+                }),
+            },
+        };
+        await using var reporter = Reporter();
+
+        await reporter.ReportAsync(Report(contexts: [context]), TestContext.Current.CancellationToken);
+
+        var captured = Payload().GetProperty("discreteEvents").GetProperty("capturedContexts")[0];
+        captured.GetProperty("traits").GetProperty("address").GetRawText()
+            .ShouldBe("""{"city":"Lisbon","codes":[1,2],"geo":{"lat":38.7}}""");
+    }
+
     // Only identified, non-anonymous contexts are ever captured, so there is nothing to say.
     [Fact]
     public async Task LeavesOutAContextsNameAndTraitsWhenThereAreNone()
@@ -127,10 +168,10 @@ public sealed class HttpEventReporterTests : IDisposable
     {
         await using var reporter = Reporter();
 
-        var response = await reporter.ReportAsync(
+        var outcome = await reporter.ReportAsync(
             new EventReport([], 0, [], 0, [], []), TestContext.Current.CancellationToken);
 
-        response.Success.ShouldBeTrue();
+        outcome.ShouldBe(new TelemetryReportOutcome.NothingToReport());
         _server.Paths.ShouldBeEmpty();
     }
 
@@ -183,40 +224,70 @@ public sealed class HttpEventReporterTests : IDisposable
     }
 
     [Fact]
-    public async Task StopsReportingAfterAStatusThatWillNotPass()
+    public async Task ReportsAReportAnsweredWith401AsRejectedNamingTheStatus()
     {
-        _server.Replies(HttpStatusCode.Forbidden);
+        _server.Replies(HttpStatusCode.Unauthorized);
         await using var reporter = Reporter();
 
-        var rejected = await reporter.ReportAsync(Report(), TestContext.Current.CancellationToken);
-        var afterwards = await reporter.ReportAsync(Report(), TestContext.Current.CancellationToken);
+        var outcome = await reporter.ReportAsync(Report(), TestContext.Current.CancellationToken);
 
-        rejected.Fatal.ShouldBeTrue();
-        afterwards.Fatal.ShouldBeTrue();
-        _server.Paths.Count.ShouldBe(1);
-        _loggerFactory.Logger.Entries.ShouldContain(entry => entry.Message.Contains("No more telemetry"));
+        outcome.ShouldBe(new TelemetryReportOutcome.Rejected(401));
     }
 
     [Fact]
-    public async Task StopsReportingAfterABadRequest()
+    public async Task ReportsAReportAnsweredWith400AsRejectedNamingTheStatus()
     {
         _server.Replies(HttpStatusCode.BadRequest);
         await using var reporter = Reporter();
 
-        var rejected = await reporter.ReportAsync(Report(), TestContext.Current.CancellationToken);
+        var outcome = await reporter.ReportAsync(Report(), TestContext.Current.CancellationToken);
 
-        rejected.Fatal.ShouldBeTrue();
+        outcome.ShouldBe(new TelemetryReportOutcome.Rejected(400));
     }
 
     [Fact]
-    public async Task StopsReportingAfterAStatusJustAboveTheOneForAReportTooLarge()
+    public async Task ReportsAReportAnsweredWith414AsRejectedNamingTheStatus()
     {
         _server.Replies(HttpStatusCode.RequestUriTooLong);
         await using var reporter = Reporter();
 
-        var rejected = await reporter.ReportAsync(Report(), TestContext.Current.CancellationToken);
+        var outcome = await reporter.ReportAsync(Report(), TestContext.Current.CancellationToken);
 
-        rejected.Fatal.ShouldBeTrue();
+        outcome.ShouldBe(new TelemetryReportOutcome.Rejected(414));
+    }
+
+    [Fact]
+    public async Task SendsTheNextReportAfterARejectedOne()
+    {
+        _server.Replies(HttpStatusCode.Forbidden);
+        await using var reporter = Reporter();
+
+        await reporter.ReportAsync(Report(), TestContext.Current.CancellationToken);
+        var afterwards = await reporter.ReportAsync(Report(), TestContext.Current.CancellationToken);
+
+        afterwards.ShouldBe(new TelemetryReportOutcome.Accepted());
+        _server.Paths.Count.ShouldBe(2);
+    }
+
+    [Fact]
+    public async Task LogsNothingForARejectedReport()
+    {
+        _server.Replies(HttpStatusCode.Forbidden);
+        await using var reporter = Reporter();
+
+        await reporter.ReportAsync(Report(), TestContext.Current.CancellationToken);
+
+        _loggerFactory.Logger.Entries.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task ReportsAReportAnsweredWith200AsAccepted()
+    {
+        await using var reporter = Reporter();
+
+        var outcome = await reporter.ReportAsync(Report(), TestContext.Current.CancellationToken);
+
+        outcome.ShouldBe(new TelemetryReportOutcome.Accepted());
     }
 
     // The events in this report are lost, but a server that is merely struggling is worth
@@ -230,9 +301,8 @@ public sealed class HttpEventReporterTests : IDisposable
         var failed = await reporter.ReportAsync(Report(), TestContext.Current.CancellationToken);
         var afterwards = await reporter.ReportAsync(Report(), TestContext.Current.CancellationToken);
 
-        failed.Success.ShouldBeFalse();
-        failed.Fatal.ShouldBeFalse();
-        afterwards.Success.ShouldBeTrue();
+        failed.ShouldBe(new TelemetryReportOutcome.AnotherFailure());
+        afterwards.ShouldBe(new TelemetryReportOutcome.Accepted());
         _server.Paths.Count.ShouldBe(2);
     }
 
@@ -245,9 +315,8 @@ public sealed class HttpEventReporterTests : IDisposable
         var limited = await reporter.ReportAsync(Report(), TestContext.Current.CancellationToken);
         var afterwards = await reporter.ReportAsync(Report(), TestContext.Current.CancellationToken);
 
-        limited.Success.ShouldBeFalse();
-        limited.Fatal.ShouldBeFalse();
-        afterwards.Success.ShouldBeTrue();
+        limited.ShouldBe(new TelemetryReportOutcome.AnotherFailure());
+        afterwards.ShouldBe(new TelemetryReportOutcome.Accepted());
         _server.Paths.Count.ShouldBe(2);
     }
 
@@ -260,9 +329,8 @@ public sealed class HttpEventReporterTests : IDisposable
         var tooLarge = await reporter.ReportAsync(Report(), TestContext.Current.CancellationToken);
         var afterwards = await reporter.ReportAsync(Report(), TestContext.Current.CancellationToken);
 
-        tooLarge.Success.ShouldBeFalse();
-        tooLarge.Fatal.ShouldBeFalse();
-        afterwards.Success.ShouldBeTrue();
+        tooLarge.ShouldBe(new TelemetryReportOutcome.AnotherFailure());
+        afterwards.ShouldBe(new TelemetryReportOutcome.Accepted());
         _server.Paths.Count.ShouldBe(2);
         _loggerFactory.Logger.Entries.ShouldContain(entry => entry.EventId.Name == "Discarded");
     }
@@ -285,10 +353,9 @@ public sealed class HttpEventReporterTests : IDisposable
     {
         await using var reporter = Reporter(SdkServer.UnreachableUrl);
 
-        var response = await reporter.ReportAsync(Report(), TestContext.Current.CancellationToken);
+        var outcome = await reporter.ReportAsync(Report(), TestContext.Current.CancellationToken);
 
-        response.Success.ShouldBeFalse();
-        response.Fatal.ShouldBeFalse();
+        outcome.ShouldBe(new TelemetryReportOutcome.AnotherFailure());
     }
 
     public void Dispose() => _server.Dispose();

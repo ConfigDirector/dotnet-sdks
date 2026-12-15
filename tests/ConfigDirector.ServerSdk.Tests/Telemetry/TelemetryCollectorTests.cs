@@ -392,6 +392,29 @@ public sealed class TelemetryCollectorTests : IDisposable
         InvalidContexts().ShouldBeEmpty();
     }
 
+    [Fact]
+    public async Task CapturesAContextWhoseTraitsNest998ArraysDeepRecordedOnAThreadWithA256KilobyteStack()
+    {
+        var nested = TraitValue.FromArray([]);
+        for (var depth = 1; depth < 998; depth++)
+        {
+            nested = TraitValue.FromArray([nested]);
+        }
+
+        await using var collector = Collector();
+
+        var recordingThread = new Thread(
+            () => Record(collector, context: new Context { Id = "42", Traits = { ["nested"] = nested } }),
+            maxStackSize: 256 * 1024);
+        recordingThread.Start();
+        recordingThread.Join();
+        await collector.FlushAsync(TestContext.Current.CancellationToken);
+
+        var report = JsonDocument.Parse(_server.Bodies[0], new JsonDocumentOptions { MaxDepth = 1_003 }).RootElement;
+        report.GetProperty("discreteEvents").GetProperty("capturedContexts").EnumerateArray()
+            .ShouldHaveSingleItem().GetProperty("id").GetString().ShouldBe("42");
+    }
+
     // Hashing an oversized value is the flush thread's work, so it has to happen on the way out
     // rather than being left for the server to receive in full.
     [Fact]
@@ -460,21 +483,6 @@ public sealed class TelemetryCollectorTests : IDisposable
         await collector.DisposeAsync();
 
         _server.Requests.ShouldBe(1);
-    }
-
-    [Fact]
-    public async Task StopsCollectingAfterAStatusThatWillNotPass()
-    {
-        _server.Replies(HttpStatusCode.Forbidden);
-        await using var collector = Collector();
-        Record(collector);
-
-        await collector.FlushAsync(TestContext.Current.CancellationToken);
-        Record(collector);
-        await collector.FlushAsync(TestContext.Current.CancellationToken);
-
-        _server.Requests.ShouldBe(1);
-        _loggerFactory.Logger.Entries.ShouldContain(entry => entry.Message.Contains("No longer collecting"));
     }
 
     [Fact]

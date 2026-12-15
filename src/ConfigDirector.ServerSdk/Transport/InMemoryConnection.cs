@@ -280,7 +280,7 @@ internal sealed class InMemoryConnection
 
     private ConfigDirectorConnectionException FatalError()
     {
-        var error = Transports.FatalStatusError(FailedStatus, "the test client failed this initialization");
+        var error = Transports.TestClientInitializationFailure(FailedStatus, "the test client failed this initialization");
         Log.Fatal(_logger, error.Message, null);
         return error;
     }

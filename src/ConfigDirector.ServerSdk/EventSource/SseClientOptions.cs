@@ -33,10 +33,9 @@ internal sealed record SseClientOptions
     // timeout of its own without severing the stream it just opened. TimeSpan.Zero waits forever.
     internal TimeSpan ConnectTimeout { get; init; } = DefaultConnectTimeout;
 
-    // A status the stream cannot recover from, which ends the read rather than retrying it.
-    internal Func<int, bool> IsFatalStatus { get; init; } = status => status is >= 400 and < 500 and not 429;
-
     internal Func<SseReconnect, TimeSpan> ReconnectDelay { get; init; } = DefaultDelay;
+
+    internal Func<TimeSpan, CancellationToken, Task> Wait { get; init; } = Task.Delay;
 
     // Raised once each time the stream opens, including after a reconnect.
     internal Action? Connected { get; init; }

@@ -96,7 +96,8 @@ initialization fails with OpenFeature's `ProviderNotReadyException`. `SetProvide
 completes, and OpenFeature reports the `Error` status with a `PROVIDER_ERROR` event. Evaluations
 return their in-code default values with `PROVIDER_NOT_READY` until config arrives. After a
 timeout, or an initialization you cancelled, the provider keeps connecting, and emits
-`PROVIDER_READY` once config arrives.
+`PROVIDER_READY` once config arrives. After a rejected server SDK key it keeps retrying with longer
+waits, from about a minute up to an hour, and emits `PROVIDER_READY` once a retry is accepted.
 
 ## Dependency injection
 

@@ -140,7 +140,7 @@ public sealed class ConnectionIntegrationTests : IDisposable
     }
 
     [Fact]
-    public async Task RecoversWhenInitializedAgainAfterAFatalStreamingError()
+    public async Task RecoversWhenInitializedAgainAfterItsServerSdkKeyWasRejected()
     {
         _server.Replies(HttpStatusCode.Forbidden, "the server SDK key was revoked");
         await using var client = Client();
@@ -394,19 +394,6 @@ public sealed class ConnectionIntegrationTests : IDisposable
         // A 204 is the server saying nothing has changed, not a failure: config state that merely
         // survives an error being logged is not the same as the response being understood.
         loggerFactory.Logger.Entries.ShouldNotContain(entry => entry.Level == LogLevel.Error);
-    }
-
-    [Fact]
-    public async Task RefusesToReconnectAfterAnUnrecoverableError()
-    {
-        _server.Replies(HttpStatusCode.Forbidden, "the server SDK key was revoked");
-        await using var client = Client(Polling());
-
-        await client.InitializeAsync(TestContext.Current.CancellationToken);
-        var attempted = _server.Requests;
-        await Task.Delay(200, TestContext.Current.CancellationToken);
-
-        _server.Requests.ShouldBe(attempted);
     }
 
     [Fact]

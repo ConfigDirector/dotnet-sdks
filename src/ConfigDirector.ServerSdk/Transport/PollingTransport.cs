@@ -16,12 +16,14 @@ internal class PollingTransport : ITransport
     private readonly TimeSpan _requestTimeout;
     private readonly CancellationTokenSource _stop = new();
     private readonly HttpClient _http = Transports.BuildHttpClient();
+    private readonly object _connectionLock = new();
 
     private string? _lastUpdateTimestamp;
+    private CancellationTokenSource? _connection;
+    private Task _scheduledPoll = Task.CompletedTask;
+    private int _rejectionsInARow;
 
     internal string SessionId { get; } = Guid.NewGuid().ToString();
-    private Task _polling = Task.CompletedTask;
-    private volatile bool _fatal;
 
     internal PollingTransport(TransportOptions options, TimeSpan interval)
     {
@@ -40,18 +42,23 @@ internal class PollingTransport : ITransport
 
     public async Task ConnectAsync(CancellationToken cancellationToken)
     {
+        await StopConnectionAsync().ConfigureAwait(false);
+
+        var connection = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
+        lock (_connectionLock)
+        {
+            _connection = connection;
+        }
+
         try
         {
-            await FetchAsync(cancellationToken).ConfigureAwait(false);
+            await PollThenScheduleAsync(connection, applicationAskedForThePoll: true, cancellationToken)
+                .ConfigureAwait(false);
         }
-        finally
+        catch (OperationCanceledException)
         {
-            // A transient failure on the first fetch must not leave the SDK without a connection,
-            // so polling starts either way. An unrecoverable one has already cancelled the loop.
-            if (_interval > TimeSpan.Zero && !_stop.IsCancellationRequested)
-            {
-                _polling = PollAsync();
-            }
+            PollAgainAfterIfCurrent(_interval, connection);
+            throw;
         }
     }
 
@@ -62,52 +69,160 @@ internal class PollingTransport : ITransport
             _stop.Cancel();
         }
 
-        try
-        {
-            await _polling.ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-            // The loop stopping is what was asked for.
-        }
+        await StopConnectionAsync().ConfigureAwait(false);
 
         _stop.Dispose();
         _http.Dispose();
     }
 
-    private async Task PollAsync()
+    private async Task PollThenScheduleAsync(
+        CancellationTokenSource connection, bool applicationAskedForThePoll, CancellationToken cancellationToken)
     {
-        while (!_stop.IsCancellationRequested)
+        var settledPoll = await SettledPollAsync(cancellationToken).ConfigureAwait(false);
+        switch (OutcomeOfPollWithTheNextPollScheduled(connection, settledPoll, applicationAskedForThePoll))
         {
-            try
-            {
-                await Task.Delay(_interval, _stop.Token).ConfigureAwait(false);
-                await FetchAsync(_stop.Token).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
+            case PollOutcome.Accepted:
                 return;
-            }
-            catch (ConfigDirectorConnectionException error)
+            case PollOutcome.RejectionReportedInFull rejection:
+                Log.Rejected(_logger, rejection.Error.Message, null);
+                throw rejection.Error;
+            case PollOutcome.RejectionLoggedAsAWarning rejection:
+                Log.RejectedAgain(
+                    _logger, rejection.RejectionInWords, Retries.WaitInWords(rejection.NextPollAfter), null);
+                return;
+            case PollOutcome.AnotherFailure failure:
+                throw failure.Error;
+            case PollOutcome.AcceptedForAReplacedConnection:
+                return;
+            case PollOutcome.FailedForAReplacedConnection failure:
+                throw failure.Error;
+            default:
+                throw new InvalidOperationException("The outcome of the poll is not one the transport knows.");
+        }
+    }
+
+    private PollOutcome OutcomeOfPollWithTheNextPollScheduled(
+        CancellationTokenSource connection, SettledPoll settledPoll, bool applicationAskedForThePoll)
+    {
+        lock (_connectionLock)
+        {
+            if (!ReferenceEquals(_connection, connection))
             {
-                Log.PollFailed(_logger, error);
+                return OutcomeForAReplacedConnection(settledPoll);
             }
 
-            if (_fatal)
+            var outcome = OutcomeOfPoll(settledPoll, applicationAskedForThePoll);
+            PollAgainAfter(outcome.NextPollAfter, connection);
+            return outcome;
+        }
+    }
+
+    private static PollOutcome OutcomeForAReplacedConnection(SettledPoll settledPoll) =>
+        settledPoll is SettledPoll.Failed failed
+            ? new PollOutcome.FailedForAReplacedConnection(failed.Failure)
+            : new PollOutcome.AcceptedForAReplacedConnection();
+
+    private PollOutcome.ForTheCurrentConnection OutcomeOfPoll(SettledPoll settledPoll, bool applicationAskedForThePoll)
+    {
+        if (settledPoll is not SettledPoll.Failed failed)
+        {
+            _rejectionsInARow = 0;
+            return new PollOutcome.Accepted(_interval);
+        }
+
+        var retry = Retries.OfAFailedPoll(new FailedPoll(
+            PollRejected: failed.Rejected,
+            RejectionsInARowBefore: _rejectionsInARow,
+            ApplicationAskedForThePoll: applicationAskedForThePoll,
+            RandomFraction: _options.RandomFraction(),
+            PollingInterval: _interval));
+        _rejectionsInARow = retry.RejectionsInARow;
+
+        return retry.Kind switch
+        {
+            RetryKind.RejectionReportedInFull => new PollOutcome.RejectionReportedInFull(
+                Transports.RejectionError(failed.Failure, retry.Wait), retry.Wait),
+            RetryKind.RejectionLoggedAsAWarning => new PollOutcome.RejectionLoggedAsAWarning(
+                failed.Failure.Message, retry.Wait),
+            RetryKind.AnotherFailure => new PollOutcome.AnotherFailure(failed.Failure, retry.Wait),
+            _ => throw new InvalidOperationException("The retry is not one the transport knows."),
+        };
+    }
+
+    private void PollAgainAfterIfCurrent(TimeSpan wait, CancellationTokenSource connection)
+    {
+        lock (_connectionLock)
+        {
+            if (ReferenceEquals(_connection, connection))
             {
-                return;
+                PollAgainAfter(wait, connection);
             }
         }
     }
 
-    private async Task FetchAsync(CancellationToken cancellationToken)
+    private void PollAgainAfter(TimeSpan wait, CancellationTokenSource connection)
     {
-        if (_fatal)
+        if (_interval > TimeSpan.Zero)
         {
-            Log.IgnoringRetry(_logger, null);
+            _scheduledPoll = ScheduledPollAsync(wait, connection, pollToFinishFirst: _scheduledPoll);
+        }
+    }
+
+    private async Task ScheduledPollAsync(TimeSpan wait, CancellationTokenSource connection, Task pollToFinishFirst)
+    {
+        try
+        {
+            await pollToFinishFirst.ConfigureAwait(false);
+            await _options.Wait(wait, connection.Token).ConfigureAwait(false);
+            await PollThenScheduleAsync(connection, applicationAskedForThePoll: false, connection.Token)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        catch (ConfigDirectorConnectionException failure)
+        {
+            Log.PollFailed(_logger, failure);
+        }
+    }
+
+    private async Task StopConnectionAsync()
+    {
+        CancellationTokenSource? connection;
+        Task scheduledPoll;
+        lock (_connectionLock)
+        {
+            connection = _connection;
+            scheduledPoll = _scheduledPoll;
+            _connection = null;
+            _scheduledPoll = Task.CompletedTask;
+        }
+
+        if (connection is null)
+        {
             return;
         }
 
+        connection.Cancel();
+        await scheduledPoll.ConfigureAwait(false);
+        connection.Dispose();
+    }
+
+    private async Task<SettledPoll> SettledPollAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await FetchAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (ConfigDirectorConnectionException failure)
+        {
+            return new SettledPoll.Failed(failure, Rejected: false);
+        }
+    }
+
+    private async Task<SettledPoll> FetchAsync(CancellationToken cancellationToken)
+    {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         if (_requestTimeout > TimeSpan.Zero)
         {
@@ -116,7 +231,7 @@ internal class PollingTransport : ITransport
 
         try
         {
-            await RequestAsync(deadline.Token).ConfigureAwait(false);
+            return await RequestAsync(deadline.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
@@ -128,7 +243,7 @@ internal class PollingTransport : ITransport
         }
     }
 
-    private async Task RequestAsync(CancellationToken cancellationToken)
+    private async Task<SettledPoll> RequestAsync(CancellationToken cancellationToken)
     {
         using var request = new HttpRequestMessage(HttpMethod.Post, _url)
         {
@@ -146,15 +261,15 @@ internal class PollingTransport : ITransport
         if (status == (int)HttpStatusCode.NoContent)
         {
             // The server has nothing newer than the timestamp that was sent.
-            return;
+            return new SettledPoll.Accepted();
         }
 
         var body = await ReadBodyAsync(response.Content, cancellationToken).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)
         {
-            throw Transports.IsFatalStatus(status)
-                ? StopFor(Transports.FatalStatusError(status, body))
-                : new ConfigDirectorConnectionException($"Connection failed with status: {status}", status);
+            return Retries.IsRejectionStatus(status)
+                ? new SettledPoll.Failed(Transports.Rejection(status, body), Rejected: true)
+                : throw new ConfigDirectorConnectionException($"Connection failed with status: {status}", status);
         }
 
         ConfigBundle bundle;
@@ -174,6 +289,7 @@ internal class PollingTransport : ITransport
         }
 
         _options.OnBundle(bundle);
+        return new SettledPoll.Accepted();
     }
 
     private static Task<string> ReadBodyAsync(HttpContent content, CancellationToken cancellationToken) =>
@@ -196,14 +312,31 @@ internal class PollingTransport : ITransport
         }
     }
 
-    // Returns rather than throws so a caller can `throw StopFor(...)` and have the compiler see
-    // that path terminate.
-    private ConfigDirectorConnectionException StopFor(ConfigDirectorConnectionException error)
+    private abstract record SettledPoll
     {
-        _fatal = true;
-        Log.Fatal(_logger, error.Message, null);
-        _stop.Cancel();
-        return error;
+        internal sealed record Accepted : SettledPoll;
+
+        internal sealed record Failed(ConfigDirectorConnectionException Failure, bool Rejected) : SettledPoll;
+    }
+
+    private abstract record PollOutcome
+    {
+        internal abstract record ForTheCurrentConnection(TimeSpan NextPollAfter) : PollOutcome;
+
+        internal sealed record Accepted(TimeSpan NextPollAfter) : ForTheCurrentConnection(NextPollAfter);
+
+        internal sealed record RejectionReportedInFull(ConfigDirectorConnectionException Error, TimeSpan NextPollAfter)
+            : ForTheCurrentConnection(NextPollAfter);
+
+        internal sealed record RejectionLoggedAsAWarning(string RejectionInWords, TimeSpan NextPollAfter)
+            : ForTheCurrentConnection(NextPollAfter);
+
+        internal sealed record AnotherFailure(ConfigDirectorConnectionException Error, TimeSpan NextPollAfter)
+            : ForTheCurrentConnection(NextPollAfter);
+
+        internal sealed record AcceptedForAReplacedConnection : PollOutcome;
+
+        internal sealed record FailedForAReplacedConnection(ConfigDirectorConnectionException Error) : PollOutcome;
     }
 
     private static class Log
@@ -211,13 +344,13 @@ internal class PollingTransport : ITransport
         internal static readonly Action<ILogger, Exception?> PollFailed =
             LoggerMessage.Define(LogLevel.Error, new EventId(1, "PollFailed"), "A poll for config state failed.");
 
-        internal static readonly Action<ILogger, Exception?> IgnoringRetry =
-            LoggerMessage.Define(
-                LogLevel.Warning,
-                new EventId(2, "IgnoringRetry"),
-                "There was a prior unrecoverable error. Ignoring the attempt to reconnect.");
+        internal static readonly Action<ILogger, string, Exception?> Rejected =
+            LoggerMessage.Define<string>(LogLevel.Error, new EventId(3, "Rejected"), "{Reason}");
 
-        internal static readonly Action<ILogger, string, Exception?> Fatal =
-            LoggerMessage.Define<string>(LogLevel.Error, new EventId(3, "Fatal"), "{Reason}");
+        internal static readonly Action<ILogger, string, string, Exception?> RejectedAgain =
+            LoggerMessage.Define<string, string>(
+                LogLevel.Warning,
+                new EventId(4, "RejectedAgain"),
+                "{Rejection} again. The client will try again in {Wait}.");
     }
 }

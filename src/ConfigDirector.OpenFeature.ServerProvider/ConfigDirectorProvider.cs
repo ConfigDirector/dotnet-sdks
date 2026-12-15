@@ -1,4 +1,5 @@
 using System.Text.Json;
+using ConfigDirector.Transport;
 using OpenFeature;
 using OpenFeature.Constant;
 using OpenFeature.Error;
@@ -58,7 +59,9 @@ namespace ConfigDirector.OpenFeature;
 /// <see cref="ProviderEventTypes.ProviderError"/> event. Evaluations return their in-code default
 /// values with the error <see cref="ErrorType.ProviderNotReady"/> until config arrives. After a
 /// timeout, or an initialization the caller cancelled, the provider keeps connecting, and emits
-/// <see cref="ProviderEventTypes.ProviderReady"/> once config arrives.
+/// <see cref="ProviderEventTypes.ProviderReady"/> once config arrives. After a rejected server SDK
+/// key it keeps retrying with longer waits, from about a minute up to an hour, and emits
+/// <see cref="ProviderEventTypes.ProviderReady"/> once a retry is accepted.
 /// </para>
 /// <para>
 /// In <see cref="ConnectionMode.Offline"/> the provider never connects and serves the values it was
@@ -137,9 +140,18 @@ public sealed class ConfigDirectorProvider : FeatureProvider, IDisposable, IAsyn
 
     internal ConfigDirectorProvider(
         string? serverSdkKey, ConfigDirectorClientOptions? options, Action<Func<Task>> startReadinessCheck)
+        : this(serverSdkKey, options, startReadinessCheck, TransportFactory.Create)
+    {
+    }
+
+    internal ConfigDirectorProvider(
+        string? serverSdkKey,
+        ConfigDirectorClientOptions? options,
+        Action<Func<Task>> startReadinessCheck,
+        Func<LiveConnectionMode, TransportOptions, ITransport> buildTransport)
     {
         _startReadinessCheck = startReadinessCheck;
-        _client = new ConfigDirectorClient(serverSdkKey, options, Identity);
+        _client = new ConfigDirectorClient(serverSdkKey, options, Identity, buildTransport);
         _client.ConfigsUpdated += (_, args) => Emit(new ProviderEventPayload
         {
             Type = ProviderEventTypes.ProviderConfigurationChanged,

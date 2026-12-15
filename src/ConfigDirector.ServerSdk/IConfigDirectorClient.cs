@@ -57,13 +57,27 @@ public interface IConfigDirectorClient : IDisposable, IAsyncDisposable
     /// <see cref="ConnectionOptions.Timeout"/>.
     /// </summary>
     /// <remarks>
+    /// <para>
+    /// If the connection fails or is interrupted with a transient error (a network error, an internal
+    /// server error and the like), the client keeps trying to connect. If ConfigDirector rejects a
+    /// streaming connection or a poll (a 4xx answer other than 429, like a 401 for a server SDK key it
+    /// does not accept), it completes at once, an error is logged, and the client keeps retrying with
+    /// longer waits, from about a minute up to an hour. In <see cref="ConnectionMode.Polling"/> the next
+    /// poll waits the longer of <see cref="ConnectionOptions.PollingInterval"/> and that wait. Calling
+    /// it again tries at once.
+    /// </para>
+    /// <para>
     /// In <see cref="ConnectionMode.Offline"/> it never connects: it loads
     /// <see cref="ConnectionOptions.File"/> or <see cref="ConnectionOptions.Values"/> and completes
     /// once they are served. Calling it again loads them again, reading the file once more, and a
     /// load that fails leaves the values loaded before in place.
+    /// </para>
     /// </remarks>
     /// <param name="cancellationToken">Abandons the wait.</param>
-    /// <returns>A task that completes once the client is ready or the timeout elapses.</returns>
+    /// <returns>
+    /// A task that completes once the client is ready, the timeout elapses, or ConfigDirector rejects
+    /// the connection.
+    /// </returns>
     /// <exception cref="ObjectDisposedException">The client has been disposed.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
     /// <exception cref="ConfigDirectorInitializationException">

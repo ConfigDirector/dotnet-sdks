@@ -28,4 +28,8 @@ internal sealed record TelemetryCollectorOptions
     internal int EventQueueLimit { get; init; } = TelemetryOptions.DefaultEventQueueLimit;
 
     internal TimeSpan FlushInterval { get; init; } = TelemetryOptions.DefaultFlushInterval;
+
+    internal Func<TimeSpan, CancellationToken, Task> Wait { get; init; } = Task.Delay;
+
+    internal Func<double> RandomFraction { get; init; } = new Random().NextDouble;
 }

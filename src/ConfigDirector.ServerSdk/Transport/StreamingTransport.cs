@@ -23,11 +23,10 @@ internal sealed class StreamingTransport : ITransport
     private readonly TransportOptions _options;
     private readonly IReadOnlyDictionary<string, string> _headers;
     private readonly ILogger _logger;
-    private readonly SseClient _stream;
     private readonly CancellationTokenSource _stop = new();
     private readonly HttpClient _http = Transports.BuildHttpClient();
-    private readonly Random _jitter = new();
 
+    private readonly Uri _url;
     private readonly Uri _heartbeatUrl;
     private readonly TimeSpan _heartbeatInterval;
 
@@ -38,6 +37,7 @@ internal sealed class StreamingTransport : ITransport
     private Task _beating = Task.CompletedTask;
     private volatile string? _sessionId;
     private volatile bool _connected;
+    private int _rejectionsInARow;
 
     internal StreamingTransport(TransportOptions options)
         : this(options, DefaultHeartbeatInterval)
@@ -51,27 +51,9 @@ internal sealed class StreamingTransport : ITransport
         _options = options;
         _headers = Transports.RequestHeaders(options.Identity);
         _logger = options.LoggerFactory.CreateLogger<StreamingTransport>();
+        _url = Transports.Resolve(options.BaseUrl, Path);
         _heartbeatUrl = Transports.Resolve(options.BaseUrl, HeartbeatPath);
         _heartbeatInterval = heartbeatInterval;
-
-        _stream = new SseClient(
-            _http,
-            new SseClientOptions(Transports.Resolve(options.BaseUrl, Path))
-            {
-                Method = HttpMethod.Post,
-                Headers = _headers,
-                Body = () => Transports.JsonBody(BuildRequestPayload()),
-                IdleTimeout = ReadTimeout,
-                IsFatalStatus = Transports.IsFatalStatus,
-                ReconnectDelay = ReconnectDelay,
-                Connected = () =>
-                {
-                    _connected = true;
-                    Log.Connected(_logger, null);
-                },
-                Disconnected = () => _connected = false,
-            },
-            _logger);
     }
 
     internal string? SessionId => _sessionId;
@@ -90,11 +72,9 @@ internal sealed class StreamingTransport : ITransport
         await StopConnectionAsync().ConfigureAwait(false);
 
         var connection = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
-        // Completed by the first config state, or by a failure the stream cannot recover from, so
-        // whoever is waiting on ConnectAsync is released either way.
         var settled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         _connection = connection;
-        _reading = ReadAsync(settled, connection.Token);
+        _reading = ReadAsync(NewStreamClient(settled), settled, connection.Token);
         _beating = BeatAsync(connection.Token);
 
         // Returning on the timeout is not a failure: the stream keeps retrying in the background,
@@ -196,11 +176,41 @@ internal sealed class StreamingTransport : ITransport
         }
     }
 
-    private async Task ReadAsync(TaskCompletionSource<bool> settled, CancellationToken cancellationToken)
+    private SseClient NewStreamClient(TaskCompletionSource<bool> settled)
+    {
+        var applicationAskedForTheRequest = true;
+        return new SseClient(
+            _http,
+            new SseClientOptions(_url)
+            {
+                Method = HttpMethod.Post,
+                Headers = _headers,
+                Body = () => Transports.JsonBody(BuildRequestPayload()),
+                IdleTimeout = ReadTimeout,
+                ReconnectDelay = reconnect =>
+                {
+                    var askedForThisRequest = applicationAskedForTheRequest;
+                    applicationAskedForTheRequest = false;
+                    return ReconnectDelay(reconnect, askedForThisRequest, settled);
+                },
+                Wait = _options.Wait,
+                Connected = () =>
+                {
+                    _connected = true;
+                    _rejectionsInARow = 0;
+                    applicationAskedForTheRequest = false;
+                    Log.Connected(_logger, null);
+                },
+                Disconnected = () => _connected = false,
+            },
+            _logger);
+    }
+
+    private async Task ReadAsync(SseClient stream, TaskCompletionSource<bool> settled, CancellationToken cancellationToken)
     {
         try
         {
-            await foreach (var message in _stream.ReadAsync(cancellationToken).ConfigureAwait(false))
+            await foreach (var message in stream.ReadAsync(cancellationToken).ConfigureAwait(false))
             {
                 Apply(message.Data, message.EventType, settled);
             }
@@ -208,14 +218,6 @@ internal sealed class StreamingTransport : ITransport
         catch (OperationCanceledException)
         {
             // Stopped.
-        }
-        catch (SseStatusException fatal)
-        {
-            var error = Transports.FatalStatusError(fatal.Status, null);
-            Log.Fatal(_logger, error.Message, null);
-
-            // Whoever is still blocked in ConnectAsync is waiting for exactly this.
-            settled.TrySetException(error);
         }
         catch (Exception error)
         {
@@ -249,19 +251,50 @@ internal sealed class StreamingTransport : ITransport
         settled.TrySetResult(true);
     }
 
-    private TimeSpan ReconnectDelay(SseReconnect reconnect)
+    private TimeSpan ReconnectDelay(
+        SseReconnect reconnect, bool applicationAskedForTheRequest, TaskCompletionSource<bool> settled)
     {
-        var delay = Transports.BackoffDelay(reconnect.Attempt, _jitter);
-        if (reconnect.Attempt <= QuietAttempts)
+        var retry = Retries.OfAFailedRequest(new FailedRequest(
+            RequestRejected: Retries.IsRejectionStatus(reconnect.Status),
+            RejectionsInARowBefore: _rejectionsInARow,
+            FailedAttemptsInARow: reconnect.Attempt,
+            ApplicationAskedForTheRequest: applicationAskedForTheRequest,
+            RandomFraction: _options.RandomFraction()));
+        _rejectionsInARow = retry.RejectionsInARow;
+
+        switch (retry.Kind)
         {
-            Log.Reconnecting(_logger, reconnect.Attempt, delay, null);
+            case RetryKind.RejectionReportedInFull:
+                var error = Transports.RejectionError(
+                    Transports.Rejection(reconnect.Status.GetValueOrDefault(), null), retry.Wait);
+                Log.Rejected(_logger, error.Message, null);
+                settled.TrySetException(error);
+                return retry.Wait;
+            case RetryKind.RejectionLoggedAsAWarning:
+                Log.RejectedAgain(
+                    _logger,
+                    Transports.RejectionInWords(reconnect.Status.GetValueOrDefault(), null),
+                    Retries.WaitInWords(retry.Wait),
+                    null);
+                return retry.Wait;
+            case RetryKind.AnotherFailure:
+                LogReconnectAttempt(reconnect.Attempt, retry.Wait);
+                return retry.Wait;
+            default:
+                throw new InvalidOperationException("The retry is not one the transport knows.");
+        }
+    }
+
+    private void LogReconnectAttempt(int attempt, TimeSpan wait)
+    {
+        if (attempt <= QuietAttempts)
+        {
+            Log.Reconnecting(_logger, attempt, wait, null);
         }
         else
         {
-            Log.ReconnectingLate(_logger, reconnect.Attempt, delay, null);
+            Log.ReconnectingLate(_logger, attempt, wait, null);
         }
-
-        return delay;
     }
 
     private static class Log
@@ -293,8 +326,8 @@ internal sealed class StreamingTransport : ITransport
                 new EventId(5, "ReconnectingLate"),
                 "Scheduling reconnect attempt #{Attempt} in {Delay}.");
 
-        internal static readonly Action<ILogger, string, Exception?> Fatal =
-            LoggerMessage.Define<string>(LogLevel.Error, new EventId(6, "Fatal"), "{Reason}");
+        internal static readonly Action<ILogger, string, Exception?> Rejected =
+            LoggerMessage.Define<string>(LogLevel.Error, new EventId(6, "Rejected"), "{Reason}");
 
         internal static readonly Action<ILogger, Exception?> ReadStopped =
             LoggerMessage.Define(
@@ -307,5 +340,11 @@ internal sealed class StreamingTransport : ITransport
                 LogLevel.Debug,
                 new EventId(8, "HeartbeatFailed"),
                 "A heartbeat could not be delivered.");
+
+        internal static readonly Action<ILogger, string, string, Exception?> RejectedAgain =
+            LoggerMessage.Define<string, string>(
+                LogLevel.Warning,
+                new EventId(9, "RejectedAgain"),
+                "{Rejection} again. The client will try again in {Wait}.");
     }
 }

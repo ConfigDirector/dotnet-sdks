@@ -6,9 +6,6 @@ namespace ConfigDirector.EventSource;
 
 // An SSE stream that reconnects itself. Parsing is System.Net.ServerSentEvents; what this adds is
 // the connection lifecycle around it -- retrying, backing off, and resuming from the last event id.
-//
-// A transient failure is absorbed and retried, so a caller reading the sequence sees one
-// uninterrupted run of events. Only a fatal status or cancellation ends it.
 internal sealed class SseClient
 {
     private const int NoContent = 204;
@@ -81,7 +78,7 @@ internal sealed class SseClient
             attempt++;
             var delay = DelayFor(new SseReconnect(attempt, serverInterval, StatusOf(failure), failure));
             Log.Reconnecting(_logger, attempt, delay, failure);
-            await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
+            await _options.Wait(delay, cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -178,11 +175,6 @@ internal sealed class SseClient
             if (status >= 400)
             {
                 response.Dispose();
-                if (_options.IsFatalStatus(status))
-                {
-                    throw new SseStatusException(status);
-                }
-
                 return new Opened(null, new SseStatusException(status), null);
             }
 

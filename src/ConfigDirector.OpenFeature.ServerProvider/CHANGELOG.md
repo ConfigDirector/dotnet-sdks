@@ -27,6 +27,38 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   ConfigDirector counted it on arrival until now. The change is in
   [`ConfigDirector.ServerSdk`](https://www.nuget.org/packages/ConfigDirector.ServerSdk), which this
   release will require.
+- A streaming connection or a poll that ConfigDirector rejects, meaning it answers with a 4xx status
+  other than 429 such as a 401 for a server SDK key it does not accept or a 404, no longer ends the
+  connection for the life of the provider. The provider now keeps retrying on a rejection schedule
+  whose steps are 1, 2, 4, 8, 16 and 32 minutes, then 60 minutes every time, counted by the rejections
+  in a row, and it starts over at the first step once a connection or a poll succeeds. Each wait is a
+  random length between half its step and the whole step. In polling mode the next poll after a
+  rejected one waits the longer of the polling interval and the rejection wait, and polling returns to
+  its interval once a poll is accepted. When a retry is accepted the provider emits `PROVIDER_READY`
+  and serves the configs' values, so an application recovers without a restart once the cause is
+  repaired. Shutting the provider down ends the retries. The change is in
+  [`ConfigDirector.ServerSdk`](https://www.nuget.org/packages/ConfigDirector.ServerSdk), which this
+  release will require.
+- The first rejection in a row is reported as before: initialization fails with
+  `ProviderNotReadyException`, OpenFeature reports the `Error` status with a `PROVIDER_ERROR` event,
+  and an error is logged. The logged message now names the status and the next wait, for example
+  'Connection failed with status: 401. The client will try again in 45 seconds.', where it said the
+  error was unrecoverable; in polling mode it still carries ConfigDirector's answer in parentheses.
+  Each later rejection in a row logs one warning naming the next wait. The change is in
+  [`ConfigDirector.ServerSdk`](https://www.nuget.org/packages/ConfigDirector.ServerSdk), which this
+  release will require.
+- A telemetry report that ConfigDirector rejects, meaning it answers with a 4xx status other than 413
+  and 429, no longer ends telemetry for the life of the provider. The provider now pauses telemetry for
+  the wait of the same schedule, counted by the rejected reports in a row: it discards the telemetry
+  it holds, collects and sends nothing during the pause, then collects again and reports at its next
+  flush. The count starts over once a report is accepted. Evaluations and tracked events during a
+  pause are not reported and are not counted as dropped. Each rejected report logs one warning naming
+  the pause, for example 'A telemetry report was rejected with status 401. Telemetry is paused for 45
+  seconds.' A report rejected while the provider is shutting down logs the warning without a pause.
+  While telemetry is paused, the error for a context with an invalid kind is logged once per kind for
+  the pause, and again after it; it was logged for every evaluation after telemetry ended. The change
+  is in [`ConfigDirector.ServerSdk`](https://www.nuget.org/packages/ConfigDirector.ServerSdk), which
+  this release will require.
 
 ## [1.8.1] - 2026-11-07
 

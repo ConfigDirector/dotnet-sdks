@@ -112,6 +112,17 @@ internal sealed class SdkServer : IDisposable
         }
     }
 
+    internal void EndStreams()
+    {
+        lock (_lock)
+        {
+            foreach (var stream in _streams)
+            {
+                stream.Writer.TryComplete();
+            }
+        }
+    }
+
     public void Dispose()
     {
         _stop.Cancel();

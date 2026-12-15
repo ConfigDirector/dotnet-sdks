@@ -11,6 +11,7 @@
   <ItemGroup>
     <Compile Include="../ConfigDirector.ServerSdk.Tests/Integration/SdkServer.cs" Link="Shared/SdkServer.cs" />
     <Compile Include="../ConfigDirector.ServerSdk.Tests/Integration/SampleConfigs.cs" Link="Shared/SampleConfigs.cs" />
+    <Compile Include="../ConfigDirector.ServerSdk.Tests/ControlledClock.cs" Link="Shared/ControlledClock.cs" />
   </ItemGroup>
 
 </Project>
