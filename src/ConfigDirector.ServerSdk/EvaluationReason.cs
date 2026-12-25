@@ -35,4 +35,10 @@ public enum EvaluationReason
     /// <see cref="ConfigEvaluation.IsDefault"/> is false, since that value came from ConfigDirector.
     /// </summary>
     RolloutSkippedNoIdentifier,
+
+    /// <summary>
+    /// The context does not meet the config's prerequisites, so the config's not-met value was returned.
+    /// <see cref="ConfigEvaluation.IsDefault"/> is false, since that value came from ConfigDirector.
+    /// </summary>
+    PrerequisiteNotMet,
 }

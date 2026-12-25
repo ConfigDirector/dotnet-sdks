@@ -22,6 +22,7 @@ internal sealed record Config
 internal sealed record TargetingRules
 {
     private readonly IReadOnlyList<Rule> _rules = [];
+    private readonly IReadOnlyList<Prerequisite> _prerequisites = [];
 
     public string? DefaultValue { get; init; }
 
@@ -34,4 +35,16 @@ internal sealed record TargetingRules
         get => _rules;
         init => _rules = value ?? [];
     }
+
+    public IReadOnlyList<Prerequisite> Prerequisites
+    {
+        get => _prerequisites;
+        init => _prerequisites = value ?? [];
+    }
+
+    public string? PrerequisitesNotMetValue { get; init; }
+
+    public string? PrerequisitesNotMetValueId { get; init; }
+
+    public string? PrerequisitesNotMetVariationId { get; init; }
 }

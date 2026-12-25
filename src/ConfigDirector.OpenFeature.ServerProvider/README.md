@@ -80,7 +80,8 @@ has variations and the variation served has a name, and otherwise the ConfigDire
 context with neither a targeting key nor an `id` skips percentage rollouts: the targeting rules after
 the rollout are tried, and when none applies the flag resolves to the default targeting rule value
 with the reason `DEFAULT`. Give an anonymous context a stable targeting key, such as a session ID, to
-keep it in a rollout.
+keep it in a rollout. A context that does not meet the prerequisites of a config resolves to the
+config's not-met value, also with the reason `DEFAULT`.
 
 A config the server does not know reports `FLAG_NOT_FOUND`, a value that does not match the requested
 type reports `TYPE_MISMATCH`, and an evaluation made before the first config state has arrived
@@ -88,8 +89,8 @@ reports `PROVIDER_NOT_READY`. In every error case the default you passed is retu
 
 ## Events
 
-The provider emits `PROVIDER_CONFIGURATION_CHANGED` with the keys each update carried, followed by
-the keys a full update removed.
+The provider emits `PROVIDER_CONFIGURATION_CHANGED` with the keys each update carried and the keys of
+the configs that depend on them through prerequisites, followed by the keys a full update removed.
 
 If no config arrives within the connection timeout, or ConfigDirector rejects the server SDK key,
 initialization fails with OpenFeature's `ProviderNotReadyException`. `SetProviderAsync` still

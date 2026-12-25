@@ -26,6 +26,8 @@ public sealed class ConfigDirectorClient : IConfigDirectorClient
 
     private static readonly TrackOptions NoTrackOptions = new();
 
+    private static readonly ServedDefinitions NoServedDefinitions = new(ConfigEvaluator.NoConfigs, ConfigEvaluator.NoSegments);
+
     private readonly object _watchLock = new();
     private readonly Dictionary<string, List<Watcher>> _watchers = new(StringComparer.Ordinal);
     private readonly ILogger<ConfigDirectorClient> _logger;
@@ -260,22 +262,17 @@ public sealed class ConfigDirectorClient : IConfigDirectorClient
             throw new ArgumentNullException(nameof(defaultValue));
         }
 
-        var servedDefinitions = CurrentDefinitions;
-        Config? definition = null;
-        servedDefinitions?.Configs.TryGetValue(configKey, out definition);
-
-        return EvaluateDefinition(configKey, definition, defaultValue, Admit(context), parse, servedDefinitions?.Segments ?? ConfigEvaluator.NoSegments);
+        return EvaluateDefinition(configKey, defaultValue, Admit(context), parse, CurrentDefinitions ?? NoServedDefinitions);
     }
 
     private TypedEvaluation<T> EvaluateDefinition<T>(
         string configKey,
-        Config? definition,
         T defaultValue,
         Context? context,
         ValueReader<T> parse,
-        IReadOnlyDictionary<string, Segment> segments)
+        ServedDefinitions servedDefinitions)
     {
-        if (definition is null)
+        if (!servedDefinitions.Configs.TryGetValue(configKey, out var definition))
         {
             Log.NoConfigState(_logger, configKey, null);
             var reason = IsReady ? EvaluationReason.ConfigStateMissing : EvaluationReason.ClientNotReady;
@@ -284,7 +281,8 @@ public sealed class ConfigDirectorClient : IConfigDirectorClient
             return inCodeDefaultEvaluation;
         }
 
-        var servedConfig = _evaluator.EvaluateWithReason(definition, context, _metadata, segments);
+        var servedConfig = _evaluator.EvaluateWithReason(
+            definition, context, _metadata, servedDefinitions.Segments, servedDefinitions.ConfigsById);
         var result = parse(servedConfig.State, defaultValue);
         var evaluation = new TypedEvaluation<T>(
             configKey,
@@ -390,7 +388,8 @@ public sealed class ConfigDirectorClient : IConfigDirectorClient
         {
             if (requested is null || requested.Contains(entry.Key))
             {
-                configStates[entry.Key] = _evaluator.Evaluate(entry.Value, admitted, _metadata, servedDefinitions!.Segments);
+                configStates[entry.Key] = _evaluator.Evaluate(
+                    entry.Value, admitted, _metadata, servedDefinitions!.Segments, servedDefinitions.ConfigsById);
             }
         }
 
@@ -454,8 +453,8 @@ public sealed class ConfigDirectorClient : IConfigDirectorClient
             throw new ArgumentNullException(nameof(onChange));
         }
 
-        var watcher = new Watcher((definition, segments) =>
-            onChange(EvaluateDefinition(configKey, definition, defaultValue, Admit(context), parse, segments).Value));
+        var watcher = new Watcher(servedDefinitions =>
+            onChange(EvaluateDefinition(configKey, defaultValue, Admit(context), parse, servedDefinitions).Value));
 
         lock (_watchLock)
         {
@@ -602,12 +601,39 @@ public sealed class ConfigDirectorClient : IConfigDirectorClient
             .OrderBy(key => key, StringComparer.Ordinal)
             .ToArray();
 
-    private static string[] KeysUpdatedBy(ConfigBundle bundle, IReadOnlyDictionary<string, Config> servedConfigs) =>
-        servedConfigs
+    private static string[] KeysUpdatedBy(ConfigBundle bundle, IReadOnlyDictionary<string, Config> servedConfigs)
+    {
+        var updatedKeys = servedConfigs
             .Where(entry => bundle.Configs.ContainsKey(entry.Key) || UsesAnySegment(entry.Value, bundle.Segments))
-            .Select(entry => entry.Key)
+            .Select(entry => entry.Key);
+
+        return WithDependentConfigKeys(updatedKeys, servedConfigs)
             .OrderBy(key => key, StringComparer.Ordinal)
             .ToArray();
+    }
+
+    private static HashSet<string> WithDependentConfigKeys(
+        IEnumerable<string> updatedKeys,
+        IReadOnlyDictionary<string, Config> servedConfigs)
+    {
+        var listedKeys = new HashSet<string>(updatedKeys, StringComparer.Ordinal);
+        var newlyListedKeys = listedKeys.ToArray();
+        while (newlyListedKeys.Length > 0)
+        {
+            var newlyListedConfigIds = new HashSet<string>(
+                newlyListedKeys.Select(key => servedConfigs[key].Id), StringComparer.Ordinal);
+            newlyListedKeys = servedConfigs
+                .Where(entry => !listedKeys.Contains(entry.Key) && HasPrerequisiteOnAnyConfig(entry.Value, newlyListedConfigIds))
+                .Select(entry => entry.Key)
+                .ToArray();
+            listedKeys.UnionWith(newlyListedKeys);
+        }
+
+        return listedKeys;
+    }
+
+    private static bool HasPrerequisiteOnAnyConfig(Config definition, HashSet<string> configIds) =>
+        definition.Target.Prerequisites.Any(prerequisite => configIds.Contains(prerequisite.ConfigId));
 
     private static bool UsesAnySegment(Config definition, IReadOnlyDictionary<string, Segment> segments) =>
         definition.Target.Rules
@@ -618,18 +644,13 @@ public sealed class ConfigDirectorClient : IConfigDirectorClient
 
     private void NotifyWatchers(string[] updatedKeys, string[] removedKeys, ServedDefinitions servedDefinitions)
     {
-        foreach (var key in updatedKeys)
+        foreach (var key in updatedKeys.Concat(removedKeys))
         {
-            NotifyWatchers(key, servedDefinitions.Configs[key], servedDefinitions.Segments);
-        }
-
-        foreach (var key in removedKeys)
-        {
-            NotifyWatchers(key, null, servedDefinitions.Segments);
+            NotifyWatchers(key, servedDefinitions);
         }
     }
 
-    private void NotifyWatchers(string key, Config? definition, IReadOnlyDictionary<string, Segment> segments)
+    private void NotifyWatchers(string key, ServedDefinitions servedDefinitions)
     {
         Watcher[] entries;
         lock (_watchLock)
@@ -647,7 +668,7 @@ public sealed class ConfigDirectorClient : IConfigDirectorClient
         {
             try
             {
-                watcher.Notify(definition, segments);
+                watcher.Notify(servedDefinitions);
             }
             catch (Exception error)
             {
@@ -736,14 +757,27 @@ public sealed class ConfigDirectorClient : IConfigDirectorClient
             };
     }
 
+    private sealed record ServedDefinitions(IReadOnlyDictionary<string, Config> Configs, IReadOnlyDictionary<string, Segment> Segments)
+    {
+        internal IReadOnlyDictionary<string, Config> ConfigsById { get; } = KeyedById(Configs);
+
+        private static Dictionary<string, Config> KeyedById(IReadOnlyDictionary<string, Config> configs)
+        {
+            var configsById = new Dictionary<string, Config>(configs.Count, StringComparer.Ordinal);
+            foreach (var config in configs.Values)
+            {
+                configsById[config.Id] = config;
+            }
+
+            return configsById;
+        }
+    }
+
     // Identity, not equality: two identical watches stay distinct, so cancelling one leaves the
     // other in place.
-    private sealed record ServedDefinitions(IReadOnlyDictionary<string, Config> Configs, IReadOnlyDictionary<string, Segment> Segments);
-
-    private sealed class Watcher(Action<Config?, IReadOnlyDictionary<string, Segment>> notify)
+    private sealed class Watcher(Action<ServedDefinitions> notify)
     {
-        internal void Notify(Config? definition, IReadOnlyDictionary<string, Segment> segments) =>
-            notify(definition, segments);
+        internal void Notify(ServedDefinitions servedDefinitions) => notify(servedDefinitions);
     }
 
     private sealed class Cancellation(Action cancel) : IDisposable

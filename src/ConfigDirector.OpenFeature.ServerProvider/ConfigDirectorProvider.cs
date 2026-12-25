@@ -30,8 +30,10 @@ namespace ConfigDirector.OpenFeature;
 /// targeting key, or failing that an <c>id</c> attribute, becomes the context's id, a top-level
 /// <c>kind</c> its kind (<c>user</c> when omitted), <c>name</c> its name, a <c>traits</c> structure
 /// its traits, and a boolean <c>anonymous</c> its anonymous flag. A context with neither a targeting
-/// key nor an <c>id</c> skips percentage rollouts: the flag resolves to the default targeting rule
-/// value with <see cref="Reason.Default"/>, and the targeting rules after the rollout are not tried.
+/// key nor an <c>id</c> skips percentage rollouts: the targeting rules after the rollout are tried,
+/// and when none applies the flag resolves to the default targeting rule value with
+/// <see cref="Reason.Default"/>. A context that does not meet the prerequisites of a config resolves
+/// to the config's not-met value, also with <see cref="Reason.Default"/>.
 /// </para>
 /// <para>
 /// The variant is the variation's name when the config has variations and the variation served has

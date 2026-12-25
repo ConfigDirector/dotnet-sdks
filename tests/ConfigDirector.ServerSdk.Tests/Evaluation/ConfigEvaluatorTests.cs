@@ -470,7 +470,8 @@ public class ConfigEvaluatorTests
             config,
             new Context { Traits = { ["plan"] = "pro" } },
             new Metadata { AppVersion = "2.1.0" },
-            ConfigEvaluator.NoSegments);
+            ConfigEvaluator.NoSegments,
+            ConfigEvaluator.NoConfigs);
 
         served.State.Value.ShouldBe("new copy for 2.x");
         served.Reason.ShouldBe(EvaluationReason.FoundMatch);
@@ -765,5 +766,6 @@ public class ConfigEvaluatorTests
         new ConfigEvaluator(logger ?? NullLogger.Instance).Evaluate(config, context ?? User, null);
 
     private static ServedConfig EvaluateWithReason(Config config, Context? context) =>
-        new ConfigEvaluator(NullLogger.Instance).EvaluateWithReason(config, context, null, ConfigEvaluator.NoSegments);
+        new ConfigEvaluator(NullLogger.Instance).EvaluateWithReason(
+            config, context, null, ConfigEvaluator.NoSegments, ConfigEvaluator.NoConfigs);
 }

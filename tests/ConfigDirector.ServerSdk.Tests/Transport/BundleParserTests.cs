@@ -574,6 +574,38 @@ public class BundleParserTests
         bundle.Configs.ShouldBeEmpty();
     }
 
+    [Fact]
+    public void ReadsThePrerequisitesAndTheNotMetValueOfAConfig()
+    {
+        var target = ConfigOf("""
+            {"id": "i", "key": "k", "target": {
+              "prerequisites": [{"configId": "gate-1", "operator": "is one of", "targetValues": ["pro", "10"]},
+                                {"configId": "gate-2", "operator": "is NOT one of", "targetValues": ["true"]}],
+              "prerequisitesNotMetValue": "closed", "prerequisitesNotMetValueId": "closed-id",
+              "prerequisitesNotMetVariationId": "variation-closed"}}
+            """).Target;
+
+        target.Prerequisites.Count.ShouldBe(2);
+        target.Prerequisites[0].ConfigId.ShouldBe("gate-1");
+        target.Prerequisites[0].Operator.ShouldBe("is one of");
+        target.Prerequisites[0].TargetValues.ShouldBe(["pro", "10"]);
+        target.Prerequisites[1].ConfigId.ShouldBe("gate-2");
+        target.Prerequisites[1].Operator.ShouldBe("is NOT one of");
+        target.Prerequisites[1].TargetValues.ShouldBe(["true"]);
+        target.PrerequisitesNotMetValue.ShouldBe("closed");
+        target.PrerequisitesNotMetValueId.ShouldBe("closed-id");
+        target.PrerequisitesNotMetVariationId.ShouldBe("variation-closed");
+    }
+
+    [Fact]
+    public void AConfigWithoutAPrerequisitesFieldHasNoPrerequisites()
+    {
+        var target = ConfigOf("""{"id": "i", "key": "k", "target": {"defaultValue": "hello", "rules": []}}""").Target;
+
+        target.Prerequisites.ShouldBeEmpty();
+        target.PrerequisitesNotMetValue.ShouldBeNull();
+    }
+
     private static string GroupCondition(string domain, string? kind)
     {
         var kindField = kind is null ? string.Empty : $"\"kind\": \"{kind}\", ";

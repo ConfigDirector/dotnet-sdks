@@ -70,6 +70,15 @@ public class EvaluatedConfigEventTests
         written.GetProperty("evaluationReason").GetString().ShouldBe("rollout-skipped-no-identifier");
     }
 
+    [Fact]
+    public void WritesAPrerequisiteNotMetReasonTheWayTheServerSpellsIt()
+    {
+        var written = Parse(Serialize(
+            EvaluatedConfigEvent.Create("my-config", "default", "hello", false, EvaluationReason.PrerequisiteNotMet)));
+
+        written.GetProperty("evaluationReason").GetString().ShouldBe("prerequisite-not-met");
+    }
+
     // Otherwise a bound dictionary would report itself as "Dictionary`2".
     [Fact]
     public void NamesAGenericRequestedTypeWithoutItsArity() =>

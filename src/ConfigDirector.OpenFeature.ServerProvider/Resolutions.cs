@@ -13,6 +13,7 @@ internal static class Resolutions
                 return new ResolutionDetails<T>(flagKey, value, ErrorType.None, Reason.TargetingMatch, VariantOf(evaluation), null, null);
 
             case EvaluationReason.RolloutSkippedNoIdentifier:
+            case EvaluationReason.PrerequisiteNotMet:
                 return new ResolutionDetails<T>(flagKey, value, ErrorType.None, Reason.Default, VariantOf(evaluation), null, null);
 
             case EvaluationReason.ValueMissing:

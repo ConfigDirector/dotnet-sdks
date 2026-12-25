@@ -147,12 +147,12 @@ public class SegmentEvaluatorTests
         var config = ConfigServing("modern", InSegment(Acme, "in"));
         var evaluator = new ConfigEvaluator(NullLogger.Instance);
 
-        evaluator.Evaluate(config, new Context { Id = "u1" }, new Metadata { AppVersion = "2.1.0" }, segments).Value.ShouldBe("modern");
-        evaluator.Evaluate(config, new Context { Id = "u1" }, new Metadata { AppVersion = "1.9.0" }, segments).Value.ShouldBe("hello");
+        evaluator.Evaluate(config, new Context { Id = "u1" }, new Metadata { AppVersion = "2.1.0" }, segments, ConfigEvaluator.NoConfigs).Value.ShouldBe("modern");
+        evaluator.Evaluate(config, new Context { Id = "u1" }, new Metadata { AppVersion = "1.9.0" }, segments, ConfigEvaluator.NoConfigs).Value.ShouldBe("hello");
     }
 
     private static string? ServedTo(Config config, IReadOnlyDictionary<string, Segment> segments, Context context) =>
-        new ConfigEvaluator(NullLogger.Instance).Evaluate(config, context, null, segments).Value;
+        new ConfigEvaluator(NullLogger.Instance).Evaluate(config, context, null, segments, ConfigEvaluator.NoConfigs).Value;
 
     private static Dictionary<string, Segment> Segments(
         params (string Id, IReadOnlyList<IReadOnlyList<AttributeCondition>> Groups)[] segments) =>

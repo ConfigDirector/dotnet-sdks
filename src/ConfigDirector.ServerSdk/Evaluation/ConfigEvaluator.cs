@@ -6,12 +6,19 @@ internal sealed class ConfigEvaluator
 {
     private const int Last = int.MaxValue;
 
+    private const int LongestPrerequisiteChain = 5;
+
+    private const int FirstChainPosition = 1;
+
     private static readonly RuleServing NotMatched = new RuleNotMatched();
 
     private static readonly RuleServing SkippedNoIdentifier = new RolloutSkippedNoIdentifier();
 
     internal static readonly IReadOnlyDictionary<string, Segment> NoSegments =
         new Dictionary<string, Segment>(StringComparer.Ordinal);
+
+    internal static readonly IReadOnlyDictionary<string, Config> NoConfigs =
+        new Dictionary<string, Config>(StringComparer.Ordinal);
 
     private static readonly Action<ILogger, string, string, Exception?> ReportDisregardedRule =
         LoggerMessage.Define<string, string>(
@@ -25,21 +32,37 @@ internal sealed class ConfigEvaluator
     internal ConfigEvaluator(ILogger logger) => _logger = logger ?? throw new ArgumentNullException(nameof(logger));
 
     internal ConfigState Evaluate(Config config, Context? context, Metadata? metadata) =>
-        Evaluate(config, context, metadata, NoSegments);
+        Evaluate(config, context, metadata, NoSegments, NoConfigs);
 
     internal ConfigState Evaluate(
         Config config,
         Context? context,
         Metadata? metadata,
-        IReadOnlyDictionary<string, Segment> segments) =>
-        EvaluateWithReason(config, context, metadata, segments).State;
+        IReadOnlyDictionary<string, Segment> segments,
+        IReadOnlyDictionary<string, Config> configsById) =>
+        EvaluateWithReason(config, context, metadata, segments, configsById).State;
 
     internal ServedConfig EvaluateWithReason(
         Config config,
         Context? context,
         Metadata? metadata,
-        IReadOnlyDictionary<string, Segment> segments)
+        IReadOnlyDictionary<string, Segment> segments,
+        IReadOnlyDictionary<string, Config> configsById) =>
+        EvaluateAtChainPosition(FirstChainPosition, config, context, metadata, segments, configsById);
+
+    private ServedConfig EvaluateAtChainPosition(
+        int chainPosition,
+        Config config,
+        Context? context,
+        Metadata? metadata,
+        IReadOnlyDictionary<string, Segment> segments,
+        IReadOnlyDictionary<string, Config> configsById)
     {
+        if (!EveryPrerequisiteIsMet(chainPosition, config, context, metadata, segments, configsById))
+        {
+            return ServedConfigOf(config, NotMetValue(config), EvaluationReason.PrerequisiteNotMet);
+        }
+
         var aRolloutWasSkipped = false;
         foreach (var rule in config.Target.Rules.OrderBy(rule => rule.Order ?? Last))
         {
@@ -58,6 +81,67 @@ internal sealed class ConfigEvaluator
         var reason = aRolloutWasSkipped ? EvaluationReason.RolloutSkippedNoIdentifier : EvaluationReason.FoundMatch;
         return ServedConfigOf(config, DefaultTargetingRuleValue(config), reason);
     }
+
+    private bool EveryPrerequisiteIsMet(
+        int chainPosition,
+        Config config,
+        Context? context,
+        Metadata? metadata,
+        IReadOnlyDictionary<string, Segment> segments,
+        IReadOnlyDictionary<string, Config> configsById)
+    {
+        foreach (var prerequisite in config.Target.Prerequisites)
+        {
+            if (!PrerequisiteIsMet(prerequisite, chainPosition, context, metadata, segments, configsById))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private bool PrerequisiteIsMet(
+        Prerequisite prerequisite,
+        int dependentConfigChainPosition,
+        Context? context,
+        Metadata? metadata,
+        IReadOnlyDictionary<string, Segment> segments,
+        IReadOnlyDictionary<string, Config> configsById)
+    {
+        if (!configsById.TryGetValue(prerequisite.ConfigId, out var prerequisiteConfig))
+        {
+            return false;
+        }
+
+        if (dependentConfigChainPosition == LongestPrerequisiteChain)
+        {
+            return false;
+        }
+
+        var servedConfig = EvaluateAtChainPosition(
+            dependentConfigChainPosition + 1, prerequisiteConfig, context, metadata, segments, configsById);
+        return ServedValueMeets(prerequisite, servedConfig.State.Value);
+    }
+
+    private static bool ServedValueMeets(Prerequisite prerequisite, string? servedValue)
+    {
+        var servedValueIsListed =
+            servedValue is not null && prerequisite.TargetValues.Contains(servedValue, StringComparer.Ordinal);
+
+        return prerequisite.Operator.ToUpperInvariant() switch
+        {
+            "IS ONE OF" => servedValueIsListed,
+            "IS NOT ONE OF" => !servedValueIsListed,
+            _ => false,
+        };
+    }
+
+    private static ServedValue NotMetValue(Config config) =>
+        new(
+            config.Target.PrerequisitesNotMetValue,
+            config.Target.PrerequisitesNotMetValueId,
+            config.Target.PrerequisitesNotMetVariationId);
 
     private static ServedValue DefaultTargetingRuleValue(Config config) =>
         new(config.Target.DefaultValue, config.Target.DefaultValueId, config.Target.DefaultVariationId);

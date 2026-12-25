@@ -10,8 +10,9 @@ public sealed class ConfigsUpdatedEventArgs : EventArgs
     }
 
     /// <summary>
-    /// The keys the update carried, and the keys of every config whose targeting rules use a segment
-    /// the update carried, sorted.
+    /// The keys the update carried, the keys of every config whose targeting rules use a segment the
+    /// update carried, and the keys of every config that has one of those configs as a prerequisite,
+    /// directly or through a chain, sorted.
     /// </summary>
     public IReadOnlyList<string> Keys { get; }
 

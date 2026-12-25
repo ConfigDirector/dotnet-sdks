@@ -9,6 +9,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Changed
+
+- The client this package registers now evaluates prerequisites. A config with prerequisites runs its
+  targeting rules only for a context that meets every one of them, and a context that fails one is
+  served the config's not-met value, which `Evaluate` and `ConfigEvaluated` report with the new reason
+  `EvaluationReason.PrerequisiteNotMet`. An update that carries a config also calls the watches of
+  every config that has it as a prerequisite, directly or through a chain. ConfigDirector sends a
+  config's prerequisites only to SDK versions that evaluate them, so upgrading is what makes the
+  config's targeting rules apply in an application that references only this package. The change is in
+  [`ConfigDirector.ServerSdk`](https://www.nuget.org/packages/ConfigDirector.ServerSdk),
+  which this release will require.
+
 ## [1.12.0] - 2026-12-15
 
 ### Changed

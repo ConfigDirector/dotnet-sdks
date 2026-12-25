@@ -109,6 +109,10 @@ internal static class BundleParser
                 DefaultValueId = Text(target, "defaultValueId"),
                 DefaultVariationId = Text(target, "defaultVariationId"),
                 Rules = Map(Property(target, "rules"), element => ParseRule(Object(element))),
+                Prerequisites = Map(Property(target, "prerequisites"), element => ParsePrerequisite(Object(element))),
+                PrerequisitesNotMetValue = AsText(Property(target, "prerequisitesNotMetValue")),
+                PrerequisitesNotMetValueId = Text(target, "prerequisitesNotMetValueId"),
+                PrerequisitesNotMetVariationId = Text(target, "prerequisitesNotMetVariationId"),
             },
             Variations = [.. Map(Property(raw, "variations"), ParseVariation).OfType<Variation>()],
         };
@@ -118,6 +122,17 @@ internal static class BundleParser
         Text(raw, "id") is { } id
             ? new Variation { Id = id, Name = Text(raw, "name") is { Length: > 0 } name ? name : null }
             : null;
+
+    private static Prerequisite ParsePrerequisite(JsonElement raw) =>
+        new()
+        {
+            ConfigId = Required(raw, "configId"),
+            Operator = Required(raw, "operator"),
+            TargetValues = TargetValues(raw),
+        };
+
+    private static List<string> TargetValues(JsonElement raw) =>
+        Map(Property(raw, "targetValues"), element => AsText(element) ?? string.Empty);
 
     private static Rule ParseRule(JsonElement raw)
     {
@@ -181,7 +196,7 @@ internal static class BundleParser
             Attribute = Required(raw, "attribute"),
             Operator = Required(raw, "operator"),
             TargetType = Required(raw, "targetType"),
-            TargetValues = Map(Property(raw, "targetValues"), element => AsText(element) ?? string.Empty),
+            TargetValues = TargetValues(raw),
             Trait = Text(raw, "trait"),
         };
     }

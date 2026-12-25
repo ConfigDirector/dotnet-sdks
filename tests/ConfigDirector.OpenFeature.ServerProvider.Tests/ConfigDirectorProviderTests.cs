@@ -15,6 +15,16 @@ public sealed class ConfigDirectorProviderTests : IAsyncDisposable
     private static readonly EvaluationContext InTheTreatmentShare =
         EvaluationContext.Builder().SetTargetingKey("u582").Build();
 
+    private static readonly string NewCheckoutForAna =
+        Bundles.Config("new-checkout", "boolean", "false", Bundles.Rule("identifier", null, "ana", "true"));
+
+    private const string ExpressPayRequiringNewCheckout = """
+        "express-pay":{"id":"id-express-pay","key":"express-pay","type":"boolean","target":{"defaultValue":"true",
+          "defaultValueId":"value-id-express-pay-enabled","rules":[],
+          "prerequisites":[{"configId":"id-new-checkout","operator":"is one of","targetValues":["true"]}],
+          "prerequisitesNotMetValue":"false","prerequisitesNotMetValueId":"value-id-express-pay-not-met"}}
+        """;
+
     private readonly SdkServer _server = new();
     private readonly List<ConfigDirectorProvider> _providers = [];
 
@@ -143,6 +153,34 @@ public sealed class ConfigDirectorProviderTests : IAsyncDisposable
         details.Value.ShouldBeFalse();
         details.Reason.ShouldBe(Reason.Default);
         details.Variant.ShouldBe("value-off");
+    }
+
+    [Fact]
+    public async Task ResolvesAContextThatFailsAPrerequisiteToTheNotMetValueWithTheReasonDefault()
+    {
+        var provider = await ReadyAsync(Bundles.Of(NewCheckoutForAna, ExpressPayRequiringNewCheckout));
+
+        var details = await provider.ResolveBooleanValueAsync("express-pay", true, WithTargetingKey("cleo"), Cancellation);
+
+        details.FlagKey.ShouldBe("express-pay");
+        details.Value.ShouldBeFalse();
+        details.Reason.ShouldBe(Reason.Default);
+        details.Variant.ShouldBe("value-id-express-pay-not-met");
+        details.ErrorType.ShouldBe(ErrorType.None);
+        details.ErrorMessage.ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task ResolvesAContextThatMeetsAPrerequisiteToTheValueTheTargetingRulesServeWithAMatch()
+    {
+        var provider = await ReadyAsync(Bundles.Of(NewCheckoutForAna, ExpressPayRequiringNewCheckout));
+
+        var details = await provider.ResolveBooleanValueAsync("express-pay", false, WithTargetingKey("ana"), Cancellation);
+
+        details.Value.ShouldBeTrue();
+        details.Reason.ShouldBe(Reason.TargetingMatch);
+        details.Variant.ShouldBe("value-id-express-pay-enabled");
+        details.ErrorType.ShouldBe(ErrorType.None);
     }
 
     [Fact]
@@ -519,6 +557,20 @@ public sealed class ConfigDirectorProviderTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task EmitsConfigurationChangedWithADependentFlagWhenAnUpdateCarriesOnlyItsPrerequisiteConfig()
+    {
+        var provider = await ReadyAsync(Bundles.Of(NewCheckoutForAna, ExpressPayRequiringNewCheckout));
+        await NextEventAsync(provider);
+
+        _server.Push(Bundles.DeltaOf(Bundles.Config("new-checkout", "boolean", "true")));
+
+        var update = await NextEventAsync(provider);
+        update.Type.ShouldBe(ProviderEventTypes.ProviderConfigurationChanged);
+        update.FlagsChanged.ShouldBe(["express-pay", "new-checkout"]);
+        (await provider.ResolveBooleanValueAsync("express-pay", false, WithTargetingKey("cleo"), Cancellation)).Value.ShouldBeTrue();
+    }
+
+    [Fact]
     public async Task ThrowsProviderNotReadyWhenNoConfigArrivesWithinTheTimeout()
     {
         _server.Replies(HttpStatusCode.BadGateway, "try again");
@@ -611,6 +663,9 @@ public sealed class ConfigDirectorProviderTests : IAsyncDisposable
         _providers.Add(provider);
         return provider;
     }
+
+    private static EvaluationContext WithTargetingKey(string targetingKey) =>
+        EvaluationContext.Builder().SetTargetingKey(targetingKey).Build();
 
     private async Task<ConfigDirectorProvider> ReadyAsync(string bundle)
     {
