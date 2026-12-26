@@ -523,6 +523,67 @@ public sealed class ClientPrerequisiteTests : IDisposable
         updates[1].Keys.ShouldBe(["chain-1", "chain-2"]);
     }
 
+    [Fact]
+    public async Task ChecksAPrerequisiteOnARenamedConfigAgainstTheDeltaThatCarriedOnlyItsCurrentKey()
+    {
+        _server.Bundle = SetOf("full", [ChainRequiring(1, 2), ChainServing(2, "shut"), ChainUnderItsOldKey(2, "shut")]);
+        await using var client = Client();
+        var updates = UpdatesOf(client);
+        await client.InitializeAsync(Cancellation);
+
+        _server.Push(SetOf("delta", [ChainServing(2, "open")]));
+        await WaitAsync(() => updates.Count == 2);
+
+        client.GetValue("chain-2", "in-code").ShouldBe("open");
+        client.GetValue("chain-1", "in-code").ShouldBe("open");
+    }
+
+    [Fact]
+    public async Task KeepsCheckingARenamedPrerequisiteConfigsNewestDefinitionAfterADeltaOfAnotherConfig()
+    {
+        _server.Bundle = SetOf("full", [ChainRequiring(1, 2), ChainServing(2, "shut"), ChainUnderItsOldKey(2, "shut")]);
+        await using var client = Client();
+        var updates = UpdatesOf(client);
+        await client.InitializeAsync(Cancellation);
+
+        _server.Push(SetOf("delta", [ChainServing(2, "open")]));
+        await WaitAsync(() => updates.Count == 2);
+        _server.Push(SetOf("delta", [ChainServing(3, "open")]));
+        await WaitAsync(() => updates.Count == 3);
+
+        client.GetValue("chain-1", "in-code").ShouldBe("open");
+    }
+
+    [Fact]
+    public async Task KeepsServingTheOldKeyOfARenamedConfigAfterADeltaThatCarriesOnlyItsNewKey()
+    {
+        _server.Bundle = SetOf("full", [ChainUnderItsOldKey(2, "open")]);
+        await using var client = Client();
+        var updates = UpdatesOf(client);
+        await client.InitializeAsync(Cancellation);
+
+        _server.Push(SetOf("delta", [ChainServing(2, "open")]));
+        await WaitAsync(() => updates.Count == 2);
+
+        client.GetValue("chain-2", "in-code").ShouldBe("open");
+        client.GetValue("old-chain-2", "in-code").ShouldBe("open");
+    }
+
+    [Fact]
+    public async Task StopsMeetingAPrerequisiteOnceItsConfigsKeyBelongsToAConfigWithAnotherId()
+    {
+        _server.Bundle = SetOf("full", [ChainRequiring(1, 2), ChainServing(2, "open")]);
+        await using var client = Client();
+        var updates = UpdatesOf(client);
+        await client.InitializeAsync(Cancellation);
+
+        _server.Push(SetOf("delta", [ChainServing(2, "open").Replace(ChainConfigId(2), ChainConfigId(3), StringComparison.Ordinal)]));
+        await WaitAsync(() => updates.Count == 2);
+
+        client.GetValue("chain-2", "in-code").ShouldBe("open");
+        client.GetValue("chain-1", "in-code").ShouldBe("closed");
+    }
+
     public void Dispose() => _server.Dispose();
 
     private static string ChainConfigId(int position) => $"c{position}000000-0000-4000-8000-000000000000";
@@ -532,6 +593,9 @@ public sealed class ClientPrerequisiteTests : IDisposable
         "chain-{{{position}}}": {"id": "{{{ChainConfigId(position)}}}", "key": "chain-{{{position}}}", "type": "string", "variations": [],
           "target": {"defaultValue": "{{{defaultValue}}}", "defaultValueId": "value-id-{{{defaultValue}}}", "rules": []}}
         """;
+
+    private static string ChainUnderItsOldKey(int position, string defaultValue) =>
+        ChainServing(position, defaultValue).Replace($"\"chain-{position}\"", $"\"old-chain-{position}\"", StringComparison.Ordinal);
 
     private static string ChainRequiring(int position, params int[] prerequisiteConfigPositions)
     {

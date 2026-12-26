@@ -26,7 +26,8 @@ public sealed class ConfigDirectorClient : IConfigDirectorClient
 
     private static readonly TrackOptions NoTrackOptions = new();
 
-    private static readonly ServedDefinitions NoServedDefinitions = new(ConfigEvaluator.NoConfigs, ConfigEvaluator.NoSegments);
+    private static readonly ServedDefinitions NoServedDefinitions =
+        new(ConfigEvaluator.NoConfigs, ConfigEvaluator.NoSegments, ConfigEvaluator.NoConfigs);
 
     private readonly object _watchLock = new();
     private readonly Dictionary<string, List<Watcher>> _watchers = new(StringComparer.Ordinal);
@@ -555,9 +556,12 @@ public sealed class ConfigDirectorClient : IConfigDirectorClient
         // bundle is the entire config state and replaces it, which is also how a config that was
         // deleted stops being served.
         var isDelta = bundle.Kind == BundleKind.Delta && current is not null;
-        var servedDefinitions = isDelta
-            ? new ServedDefinitions(Merge(current!.Configs, bundle.Configs), Merge(current.Segments, bundle.Segments))
-            : new ServedDefinitions(bundle.Configs, bundle.Segments);
+        var servedConfigs = isDelta ? Merge(current!.Configs, bundle.Configs) : bundle.Configs;
+        var servedSegments = isDelta ? Merge(current!.Segments, bundle.Segments) : bundle.Segments;
+        var servedDefinitions = new ServedDefinitions(
+            servedConfigs,
+            servedSegments,
+            NewestConfigsById(current?.ConfigsById, servedConfigs, bundle.Configs));
         _servedDefinitions = servedDefinitions;
         var removedKeys = isDelta || current is null ? [] : KeysAbsentFrom(current.Configs, bundle.Configs);
         var keys = KeysUpdatedBy(bundle, servedDefinitions.Configs);
@@ -591,6 +595,29 @@ public sealed class ConfigDirectorClient : IConfigDirectorClient
         }
 
         return merged;
+    }
+
+    private static Dictionary<string, Config> NewestConfigsById(
+        IReadOnlyDictionary<string, Config>? previousConfigsById,
+        IReadOnlyDictionary<string, Config> servedConfigs,
+        IReadOnlyDictionary<string, Config> receivedConfigs)
+    {
+        var newestConfigsById = new Dictionary<string, Config>(servedConfigs.Count, StringComparer.Ordinal);
+        foreach (var config in servedConfigs.Values)
+        {
+            if (previousConfigsById is not null
+                && previousConfigsById.TryGetValue(config.Id, out var previouslyNewestConfig))
+            {
+                newestConfigsById[config.Id] = previouslyNewestConfig;
+            }
+        }
+
+        foreach (var config in receivedConfigs.Values)
+        {
+            newestConfigsById[config.Id] = config;
+        }
+
+        return newestConfigsById;
     }
 
     private static string[] KeysAbsentFrom(
@@ -757,21 +784,10 @@ public sealed class ConfigDirectorClient : IConfigDirectorClient
             };
     }
 
-    private sealed record ServedDefinitions(IReadOnlyDictionary<string, Config> Configs, IReadOnlyDictionary<string, Segment> Segments)
-    {
-        internal IReadOnlyDictionary<string, Config> ConfigsById { get; } = KeyedById(Configs);
-
-        private static Dictionary<string, Config> KeyedById(IReadOnlyDictionary<string, Config> configs)
-        {
-            var configsById = new Dictionary<string, Config>(configs.Count, StringComparer.Ordinal);
-            foreach (var config in configs.Values)
-            {
-                configsById[config.Id] = config;
-            }
-
-            return configsById;
-        }
-    }
+    private sealed record ServedDefinitions(
+        IReadOnlyDictionary<string, Config> Configs,
+        IReadOnlyDictionary<string, Segment> Segments,
+        IReadOnlyDictionary<string, Config> ConfigsById);
 
     // Identity, not equality: two identical watches stay distinct, so cancelling one leaves the
     // other in place.
