@@ -584,6 +584,25 @@ public sealed class ClientPrerequisiteTests : IDisposable
         client.GetValue("chain-1", "in-code").ShouldBe("closed");
     }
 
+    [Fact]
+    public async Task CallsTheWatchesOfADependentConfigWhenItsPrerequisiteConfigsKeyGoesToAConfigWithAnotherId()
+    {
+        _server.Bundle = SetOf("full", [ChainRequiring(1, 2), ChainServing(2, "open")]);
+        await using var client = Client();
+        var updates = UpdatesOf(client);
+        var dependentConfigValues = new List<string>();
+        client.Watch("chain-1", "in-code", dependentConfigValues.Add);
+        await client.InitializeAsync(Cancellation);
+
+        _server.Push(SetOf("delta", [ChainServing(2, "open").Replace(ChainConfigId(2), ChainConfigId(3), StringComparison.Ordinal)]));
+        await WaitAsync(() => updates.Count == 2);
+
+        updates[1].Keys.ShouldBe(["chain-1", "chain-2"]);
+        updates[1].RemovedKeys.ShouldBeEmpty();
+        await WaitAsync(() => dependentConfigValues.Count == 2);
+        dependentConfigValues.ShouldBe(["open", "closed"]);
+    }
+
     public void Dispose() => _server.Dispose();
 
     private static string ChainConfigId(int position) => $"c{position}000000-0000-4000-8000-000000000000";

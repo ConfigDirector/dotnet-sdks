@@ -31,7 +31,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - `PROVIDER_CONFIGURATION_CHANGED` now lists in `FlagsChanged` the flags that depend on a config an
   update carried: every config that has it as a prerequisite, directly or through a chain, beside the
   configs the update carried. The same holds when an update carries a segment that the targeting rules
-  of a prerequisite config use. The change is in
+  of a prerequisite config use, and when an update gives a prerequisite config's key to another
+  config. The change is in
   [`ConfigDirector.ServerSdk`](https://www.nuget.org/packages/ConfigDirector.ServerSdk),
   which this release will require.
 

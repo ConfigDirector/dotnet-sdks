@@ -564,7 +564,7 @@ public sealed class ConfigDirectorClient : IConfigDirectorClient
             NewestConfigsById(current?.ConfigsById, servedConfigs, bundle.Configs));
         _servedDefinitions = servedDefinitions;
         var removedKeys = isDelta || current is null ? [] : KeysAbsentFrom(current.Configs, bundle.Configs);
-        var keys = KeysUpdatedBy(bundle, servedDefinitions.Configs);
+        var keys = KeysUpdatedBy(bundle, servedDefinitions.Configs, current?.Configs);
 
         Log.ConfigStateUpdated(_logger, keys.Length, removedKeys.Length, null);
 
@@ -628,32 +628,38 @@ public sealed class ConfigDirectorClient : IConfigDirectorClient
             .OrderBy(key => key, StringComparer.Ordinal)
             .ToArray();
 
-    private static string[] KeysUpdatedBy(ConfigBundle bundle, IReadOnlyDictionary<string, Config> servedConfigs)
+    private static string[] KeysUpdatedBy(
+        ConfigBundle bundle,
+        IReadOnlyDictionary<string, Config> servedConfigs,
+        IReadOnlyDictionary<string, Config>? previousConfigs)
     {
         var updatedKeys = servedConfigs
             .Where(entry => bundle.Configs.ContainsKey(entry.Key) || UsesAnySegment(entry.Value, bundle.Segments))
             .Select(entry => entry.Key);
 
-        return WithDependentConfigKeys(updatedKeys, servedConfigs)
+        return WithDependentConfigKeys(updatedKeys, servedConfigs, previousConfigs)
             .OrderBy(key => key, StringComparer.Ordinal)
             .ToArray();
     }
 
     private static HashSet<string> WithDependentConfigKeys(
         IEnumerable<string> updatedKeys,
-        IReadOnlyDictionary<string, Config> servedConfigs)
+        IReadOnlyDictionary<string, Config> servedConfigs,
+        IReadOnlyDictionary<string, Config>? previousConfigs)
     {
         var listedKeys = new HashSet<string>(updatedKeys, StringComparer.Ordinal);
-        var newlyListedKeys = listedKeys.ToArray();
-        while (newlyListedKeys.Length > 0)
+        var newlyListedConfigs = servedConfigs
+            .Concat(previousConfigs ?? new Dictionary<string, Config>())
+            .Where(entry => listedKeys.Contains(entry.Key))
+            .ToArray();
+        while (newlyListedConfigs.Length > 0)
         {
             var newlyListedConfigIds = new HashSet<string>(
-                newlyListedKeys.Select(key => servedConfigs[key].Id), StringComparer.Ordinal);
-            newlyListedKeys = servedConfigs
+                newlyListedConfigs.Select(entry => entry.Value.Id), StringComparer.Ordinal);
+            newlyListedConfigs = servedConfigs
                 .Where(entry => !listedKeys.Contains(entry.Key) && HasPrerequisiteOnAnyConfig(entry.Value, newlyListedConfigIds))
-                .Select(entry => entry.Key)
                 .ToArray();
-            listedKeys.UnionWith(newlyListedKeys);
+            listedKeys.UnionWith(newlyListedConfigs.Select(entry => entry.Key));
         }
 
         return listedKeys;
