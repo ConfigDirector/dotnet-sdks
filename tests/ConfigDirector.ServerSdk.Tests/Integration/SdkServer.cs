@@ -25,6 +25,7 @@ internal sealed class SdkServer : IDisposable
     private readonly Queue<(HttpStatusCode Status, string Body)> _replies = new();
     private readonly object _lock = new();
     private readonly Task _accepting;
+    private TaskCompletionSource<bool> _repliesReleased = RepliesAlreadyReleased();
 
     internal SdkServer()
     {
@@ -112,6 +113,22 @@ internal sealed class SdkServer : IDisposable
         }
     }
 
+    internal void HoldReplies()
+    {
+        lock (_lock)
+        {
+            _repliesReleased = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+    }
+
+    internal void ReleaseReplies()
+    {
+        lock (_lock)
+        {
+            _repliesReleased.TrySetResult(true);
+        }
+    }
+
     internal void EndStreams()
     {
         lock (_lock)
@@ -147,6 +164,13 @@ internal sealed class SdkServer : IDisposable
         _listener.Stop();
         _accepting.Wait(TimeSpan.FromSeconds(5));
         _stop.Dispose();
+    }
+
+    private static TaskCompletionSource<bool> RepliesAlreadyReleased()
+    {
+        var released = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        released.SetResult(true);
+        return released;
     }
 
     private static Uri Unreachable()
@@ -198,8 +222,10 @@ internal sealed class SdkServer : IDisposable
             }
 
             (HttpStatusCode Status, string Body)? scripted;
+            Task repliesReleased;
             lock (_lock)
             {
+                repliesReleased = _repliesReleased.Task;
                 Paths.Add(asked.Path);
                 Bodies.Add(asked.Body);
                 UserAgents.Add(asked.Header("user-agent"));
@@ -218,6 +244,7 @@ internal sealed class SdkServer : IDisposable
                 return;
             }
 
+            await repliesReleased.WaitAsync(_stop.Token).ConfigureAwait(false);
             await Task.Delay(ReplyDelay).ConfigureAwait(false);
 
             if (scripted is { } reply)

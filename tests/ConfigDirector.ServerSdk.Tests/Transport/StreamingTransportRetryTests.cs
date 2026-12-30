@@ -20,7 +20,6 @@ public sealed class StreamingTransportRetryTests : IDisposable
     private static readonly TimeSpan ShortestSecondReconnectWait = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan OneMillisecond = TimeSpan.FromMilliseconds(1);
     private static readonly TimeSpan ConnectTimeout = TimeSpan.FromMilliseconds(50);
-    private static readonly TimeSpan AnswerDelayPastTheConnectTimeout = TimeSpan.FromMilliseconds(200);
 
     private readonly SdkServer _server = new();
     private readonly CapturingLoggerFactory _loggerFactory = new();
@@ -236,12 +235,13 @@ public sealed class StreamingTransportRetryTests : IDisposable
         await using var transport = Transport();
         await ConnectRejectedAsync(transport);
         await _clock.UntilWaitingForAsync(ShortestFirstRejectionWait);
-        _server.ReplyDelay = AnswerDelayPastTheConnectTimeout;
+        _server.HoldReplies();
         using var connectTimeout = new CancellationTokenSource(ConnectTimeout);
 
         await Should.ThrowAsync<OperationCanceledException>(transport.ConnectAsync(connectTimeout.Token));
         Errors().Count.ShouldBe(1);
 
+        _server.ReleaseReplies();
         await WaitUntilAsync(() => Errors().Count == 2);
 
         Errors().ShouldBe([
