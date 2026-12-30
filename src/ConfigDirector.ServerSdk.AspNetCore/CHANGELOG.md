@@ -9,6 +9,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [1.13.0] - 2026-12-30
+
 ### Changed
 
 - The client this package registers now evaluates prerequisites. A config with prerequisites runs its
@@ -235,7 +237,8 @@ later.
 - Configuration binding runs through the source-generated binder, so the package adds no trimming
   or AOT warnings to a consuming application.
 
-[Unreleased]: https://github.com/ConfigDirector/dotnet-sdks/compare/ConfigDirector.ServerSdk.AspNetCore-v1.12.0...HEAD
+[Unreleased]: https://github.com/ConfigDirector/dotnet-sdks/compare/ConfigDirector.ServerSdk.AspNetCore-v1.13.0...HEAD
+[1.13.0]: https://github.com/ConfigDirector/dotnet-sdks/compare/ConfigDirector.ServerSdk.AspNetCore-v1.12.0...ConfigDirector.ServerSdk.AspNetCore-v1.13.0
 [1.12.0]: https://github.com/ConfigDirector/dotnet-sdks/compare/ConfigDirector.ServerSdk.AspNetCore-v1.11.0...ConfigDirector.ServerSdk.AspNetCore-v1.12.0
 [1.11.0]: https://github.com/ConfigDirector/dotnet-sdks/compare/ConfigDirector.ServerSdk.AspNetCore-v1.10.0...ConfigDirector.ServerSdk.AspNetCore-v1.11.0
 [1.10.0]: https://github.com/ConfigDirector/dotnet-sdks/compare/ConfigDirector.ServerSdk.AspNetCore-v1.9.0...ConfigDirector.ServerSdk.AspNetCore-v1.10.0

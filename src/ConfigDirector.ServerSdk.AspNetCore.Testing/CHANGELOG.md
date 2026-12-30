@@ -11,6 +11,15 @@ carries the SDK's version: it declares an exact dependency on that version of
 
 ## [Unreleased]
 
+## [1.13.0] - 2026-12-30
+
+### Changed
+
+- Depends on `ConfigDirector.ServerSdk.Testing` 1.13.0, and through it on
+  [`ConfigDirector.ServerSdk`](https://www.nuget.org/packages/ConfigDirector.ServerSdk) 1.13.0,
+  which evaluates a config's prerequisites. A test client serves the values a test gives it, which
+  have no prerequisites, so nothing changes in a test client.
+
 ## [1.12.0] - 2026-12-15
 
 ### Changed
@@ -87,7 +96,8 @@ carries the SDK's version: it declares an exact dependency on that version of
   key when none is configured, and leaves startup initialization in place. It works from
   `WebApplicationFactory.ConfigureTestServices`.
 
-[Unreleased]: https://github.com/ConfigDirector/dotnet-sdks/compare/ConfigDirector.ServerSdk-v1.12.0...HEAD
+[Unreleased]: https://github.com/ConfigDirector/dotnet-sdks/compare/ConfigDirector.ServerSdk-v1.13.0...HEAD
+[1.13.0]: https://github.com/ConfigDirector/dotnet-sdks/compare/ConfigDirector.ServerSdk-v1.12.0...ConfigDirector.ServerSdk-v1.13.0
 [1.12.0]: https://github.com/ConfigDirector/dotnet-sdks/compare/ConfigDirector.ServerSdk-v1.11.0...ConfigDirector.ServerSdk-v1.12.0
 [1.11.0]: https://github.com/ConfigDirector/dotnet-sdks/compare/ConfigDirector.ServerSdk-v1.10.0...ConfigDirector.ServerSdk-v1.11.0
 [1.10.0]: https://github.com/ConfigDirector/dotnet-sdks/compare/ConfigDirector.ServerSdk-v1.9.0...ConfigDirector.ServerSdk-v1.10.0
